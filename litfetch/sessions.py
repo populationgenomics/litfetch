@@ -245,6 +245,11 @@ class Session:
 
         Pass ``kind`` to keep only body renditions or only supplementary material.
         ``sources`` defaults to :func:`~litfetch.fetchers.default_file_sources`.
+
+        Raises:
+            ListingError: If any source could not complete its listing; the
+                other sources' files are not returned on their own, since a
+                union missing one source's files is itself a partial listing.
         """
         chosen = tuple(sources) if sources is not None else fetchers_.default_file_sources()
         found: list[artifacts.File] = []
