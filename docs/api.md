@@ -374,7 +374,11 @@ Read the licence *from the body bytes* — JATS `<permissions>/<license>` or
 Elsevier `<openaccessUserLicense>` — with `basis='artifact'` (authoritative for
 exactly those bytes). A BITS `<book-part-wrapper>` (a Bookshelf book part) is
 read from the part's own `<book-part-meta>` first, then the book's
-`<book-meta>`, so the part's terms win over the book's. Returns an empty
+`<book-meta>`, so the part's terms win over the book's. For JATS, `licence` is
+the URL the `<license>` states — its own `xlink:href`, else an
+`<ali:license_ref>` not marked `specific-use="textmining"`, else any
+`<ali:license_ref>`, else an `<ext-link>` target in its paragraphs — and only
+when it states none, its `license-type` word, then its text. Returns an empty
 `SourceMetadata` (all `None`) for a media type that carries no licence (e.g.
 PDF) or when none is found. Synchronous — it parses bytes you already hold.
 

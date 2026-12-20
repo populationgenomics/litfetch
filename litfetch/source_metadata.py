@@ -29,6 +29,10 @@ logger = logging.getLogger(__name__)
 # Child paths from a <book-part-wrapper> root to each <permissions>, most specific first.
 _BOOK_PART_PERMISSIONS = (('book-part', 'book-part-meta', 'permissions'), ('book-meta', 'permissions'))
 
+_ALI_LICENSE_REF = '{http://www.niso.org/schemas/ali/1.0/}license_ref'
+# `specific-use` values marking an `<ali:license_ref>` as the text-and-data-mining licence.
+_TEXT_MINING_USES = frozenset({'textmining', 'tdm'})
+
 
 def _localname(tag: str) -> str:
     """Return an XML tag/attribute name without its namespace."""
@@ -53,8 +57,9 @@ def extract_source_metadata(blob: artifacts.Blob) -> artifacts.SourceMetadata:
 def _from_jats(content: bytes) -> artifacts.SourceMetadata:
     """Extract the licence from a JATS ``<permissions>/<license>``.
 
-    Prefers the ``xlink:href`` (the canonical CC URL), then ``license-type``,
-    then the licence paragraph text.  ``access`` is flagged open only when the
+    Reports the licence URL the ``<license>`` states (see :func:`_licence_url`);
+    when it states none, its ``license-type`` word, then its text without any
+    ``<ali:license_ref>``.  ``access`` is flagged open only when the
     ``license-type`` itself says so -- OA status proper comes from an authority.
 
     A BITS ``<book-part-wrapper>`` (an NCBI Bookshelf book part) is read from
@@ -99,14 +104,55 @@ def _first_licence(scope: ET.Element) -> artifacts.SourceMetadata | None:
     for el in scope.iter():
         if _localname(el.tag) != 'license':
             continue
-        href = next((v for k, v in el.attrib.items() if _localname(k) == 'href'), None)
         license_type = el.attrib.get('license-type')
-        text = ' '.join(el.itertext()).strip() or None
-        licence = href or license_type or text
+        licence = _licence_url(el) or license_type or _statement_text(el)
         access = 'open-access' if license_type and 'open' in license_type.lower() else None
         if licence or access:
             return artifacts.SourceMetadata(licence=licence, access=access, basis='artifact')
     return None
+
+
+def _licence_url(license_el: ET.Element) -> str | None:
+    """Return the licence URL a JATS ``<license>`` states, else ``None``.
+
+    Read from, in order: the element's own ``xlink:href``; the first
+    ``<ali:license_ref>`` not marked ``specific-use="textmining"`` (or
+    ``"tdm"``); the first ``<ali:license_ref>`` whatever its ``specific-use``;
+    the first ``<ext-link>`` target in the element that is an http(s) URL.
+    """
+    href = _href(license_el)
+    if href:
+        return href
+    refs = [
+        (ref.attrib.get('specific-use') or '', (ref.text or '').strip()) for ref in license_el.iter(_ALI_LICENSE_REF)
+    ]
+    url = next((url for use, url in refs if url and use.lower() not in _TEXT_MINING_USES), None)
+    url = url or next((url for _, url in refs if url), None)
+    if url:
+        return url
+    for link in license_el.iter():
+        target = _href(link) if _localname(link.tag) == 'ext-link' else None
+        if target and target.startswith(('http://', 'https://')):
+            return target
+    return None
+
+
+def _href(el: ET.Element) -> str | None:
+    """Return the ``xlink:href`` (any namespace) of ``el``, stripped; ``None`` when absent or blank."""
+    href = next((v for k, v in el.attrib.items() if _localname(k) == 'href'), None)
+    if href is None:
+        return None
+    return href.strip() or None
+
+
+def _statement_text(license_el: ET.Element) -> str | None:
+    """Return the joined text of a ``<license>`` without its ``<ali:license_ref>`` children; ``None`` when blank."""
+    parts = [license_el.text]
+    for child in license_el:
+        if child.tag != _ALI_LICENSE_REF:
+            parts.extend(child.itertext())
+        parts.append(child.tail)
+    return ' '.join(part for part in parts if part).strip() or None
 
 
 def _from_elsevier(content: bytes) -> artifacts.SourceMetadata:

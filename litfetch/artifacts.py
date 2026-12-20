@@ -70,8 +70,9 @@ class File:
 class SourceMetadata:
     """Access terms for a fetched artifact: its licence and how that was known.
 
-    litfetch returns the licence *raw* (the CC URL, JATS ``license-type``, or
-    licence text as found upstream); mapping to an SPDX id is the consumer's --
+    litfetch returns the licence *raw* (the licence URL the source states, else
+    the JATS ``license-type`` word, else the licence text, as found upstream);
+    mapping to an SPDX id is the consumer's --
     describe, don't own.  ``basis`` records provenance: ``'artifact'`` when read
     from the fetched bytes (authoritative for exactly those bytes), or an
     authority name (e.g. ``'unpaywall'``) when asserted for a paper whose bytes
