@@ -43,8 +43,10 @@ def extract_source_metadata(blob: artifacts.Blob) -> artifacts.SourceMetadata:
     """Read access terms from a body ``blob``, dispatched on its media type.
 
     Returns a :class:`~litfetch.artifacts.SourceMetadata` with ``basis='artifact'``
-    when a licence is present in the bytes, or an empty one (all ``None``) for a
-    media type that carries none (e.g. PDF) or when nothing is found.
+    whenever the bytes were read: with the licence they state, or with ``licence``
+    and ``access`` ``None`` when a document that parses states none.  An empty one
+    (all ``None``) means the bytes were not read: a media type that carries no
+    licence (e.g. PDF), or a body that does not parse.
     """
     media_type = blob.file.media_type
     if media_type == artifacts.JATS_XML:
@@ -78,7 +80,7 @@ def _from_jats(content: bytes) -> artifacts.SourceMetadata:
         meta = _first_licence(scope)
         if meta is not None:
             return meta
-    return artifacts.SourceMetadata()
+    return artifacts.SourceMetadata(basis='artifact')
 
 
 def _licence_scopes(root: ET.Element) -> list[ET.Element]:
@@ -170,9 +172,7 @@ def _from_elsevier(content: bytes) -> artifacts.SourceMetadata:
             licence = el.text.strip()
         elif name == 'openaccess' and el.text and el.text.strip() in ('1', 'true'):
             access = 'open-access'
-    if licence or access:
-        return artifacts.SourceMetadata(licence=licence, access=access, basis='artifact')
-    return artifacts.SourceMetadata()
+    return artifacts.SourceMetadata(licence=licence, access=access, basis='artifact')
 
 
 async def resolve_access(

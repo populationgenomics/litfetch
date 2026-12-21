@@ -151,8 +151,24 @@ def test_jats_licence_paragraph_alone_is_reported_as_text() -> None:
     assert meta.licence == 'All rights reserved by the invented publisher.'
 
 
-def test_jats_without_permissions_yields_empty() -> None:
+def test_jats_without_permissions_is_read_as_stating_no_licence() -> None:
     meta = source_metadata.extract_source_metadata(_blob(_MINIMAL_JATS, artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata(licence=None, access=None, basis='artifact')
+
+
+def test_jats_that_does_not_parse_yields_empty() -> None:
+    meta = source_metadata.extract_source_metadata(_blob(b'<article><front>', artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata()
+
+
+def test_elsevier_without_licence_is_read_as_stating_no_licence() -> None:
+    content = b'<full-text-retrieval-response><coredata/></full-text-retrieval-response>'
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.ELSEVIER_XML))
+    assert meta == artifacts.SourceMetadata(licence=None, access=None, basis='artifact')
+
+
+def test_elsevier_that_does_not_parse_yields_empty() -> None:
+    meta = source_metadata.extract_source_metadata(_blob(b'<full-text-retrieval-response>', artifacts.ELSEVIER_XML))
     assert meta == artifacts.SourceMetadata()
 
 
@@ -211,17 +227,17 @@ def test_bits_falls_back_to_book_terms() -> None:
     assert meta == artifacts.SourceMetadata(licence=_BOOK_TERMS, access='open-access', basis='artifact')
 
 
-def test_bits_without_licence_yields_empty() -> None:
+def test_bits_without_licence_is_read_as_stating_no_licence() -> None:
     content = _bits(book_meta=_COPYRIGHT_ONLY)
     meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
-    assert meta == artifacts.SourceMetadata()
+    assert meta == artifacts.SourceMetadata(licence=None, access=None, basis='artifact')
 
 
 def test_bits_ignores_licence_outside_the_metadata_blocks() -> None:
     # A figure's own permissions are not the part's terms.
     content = _bits(body=f'<fig>{_licence(_FIGURE_TERMS)}<graphic xlink:href="f1.png"/></fig>')
     meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
-    assert meta == artifacts.SourceMetadata()
+    assert meta == artifacts.SourceMetadata(licence=None, access=None, basis='artifact')
 
 
 def test_source_metadata_round_trips_through_serde() -> None:
