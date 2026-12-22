@@ -151,6 +151,9 @@ for file in files:
     blob = await fetch_file(file)
 ```
 
+A listing that fails or is cut short raises `ListingError` (retry later); an
+empty tuple means the article has no such files.
+
 ### Access terms
 
 Read the licence from the fetched bytes, falling back to an access authority

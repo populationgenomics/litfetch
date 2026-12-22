@@ -144,6 +144,15 @@ Enumerate the file-set across **all** `sources` (a union, not first-wins).
 `kind` optionally filters to `BODY` or `SUPPLEMENTARY`. `sources` defaults to
 [`default_file_sources()`](#default_file_sources).
 
+Raises `ListingError` when a source cannot complete its listing: a transport
+failure or non-200 status on any page (after the session's retries), or a page
+it cannot read in full. Nothing is returned, not even the other sources' files,
+so a failed or partial listing is never mistaken for a complete one; an empty
+tuple means no files. The error is transient — retry later — and chains the
+underlying `httpx2` or XML error as `__cause__`. Unlike `fetch_body` and
+`fetch_file`, whose `None` lets a ladder move on, a listing has no next rung:
+the caller records what it returns as the file-set.
+
 ### `fetch_file`
 
 ```python
@@ -180,6 +189,9 @@ class FileSource(Protocol):
         http: Http,
     ) -> Blob | None
 ```
+
+A `list_files` that cannot complete its listing raises `ListingError` rather
+than return the files gathered before the failure.
 
 ### Bundled file sources
 
