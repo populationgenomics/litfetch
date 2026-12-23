@@ -464,8 +464,8 @@ Assert the licence / OA status from **Unpaywall**, keyed on the DOI, with
 `basis='unpaywall'` — for a paper whose bytes carry none. Returns an empty
 `SourceMetadata` when there is no DOI, Unpaywall has no record of it, or the
 record states neither. Unpaywall **requires** an `email`; it defaults to the
-session `contact` and can be overridden here — without either, the lookup is
-skipped and the result is empty.
+session `contact` and can be overridden here. With neither, `resolve_access`
+raises `ValueError`, whatever `article_ids` holds.
 
 Raises `AccessLookupError` when the lookup fails — a transport failure, a
 status other than 200 or 404 (after the session's retries) or a record it
@@ -730,7 +730,7 @@ your calls; it flows to two places:
 
 A `scope` inherits its parent's `contact`. Without a contact: the User-Agent
 carries no `mailto`, NCBI/Crossref omit the param (they still answer, just
-outside the polite pool), and **Unpaywall is skipped** (it requires an email, so
-`resolve_access` and `UnpaywallFileSource` return empty). For a one-shot,
-`resolve_access(..., email=...)` and `UnpaywallFileSource(email=...)` take the
-contact directly.
+outside the polite pool), and **Unpaywall is not asked** (it requires an email):
+`UnpaywallFileSource` lists nothing and `resolve_access` raises `ValueError`.
+For a one-shot, `resolve_access(..., email=...)` and
+`UnpaywallFileSource(email=...)` take the contact directly.

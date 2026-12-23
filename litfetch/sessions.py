@@ -313,11 +313,12 @@ class Session:
         """Resolve licence / OA status from Unpaywall (see :func:`~litfetch.source_metadata.resolve_access`).
 
         Unpaywall requires an email; it defaults to the session ``contact`` and
-        can be overridden here. Without either, the lookup is skipped.
+        can be overridden here.
 
         Raises:
             AccessLookupError: If the Unpaywall lookup fails.
-            ValueError: If ``article_ids.doi`` is not a valid DOI.
+            ValueError: If there is neither an ``email`` nor a session
+                ``contact``, or ``article_ids.doi`` is not a valid DOI.
         """
         return await source_metadata.resolve_access(article_ids, http=self, email=email)
 
@@ -368,13 +369,14 @@ async def resolve_access(
 ) -> artifacts.SourceMetadata:
     """One-shot :meth:`Session.resolve_access`: opens an ephemeral session for this call.
 
-    ``email`` is the Unpaywall identity (Unpaywall requires it; without one the
-    lookup is skipped). It is passed only to Unpaywall, not promoted to the
-    session ``contact``/User-Agent -- hold a :class:`Session` for that.
+    ``email`` is the Unpaywall identity, which Unpaywall requires. It is passed
+    only to Unpaywall, not promoted to the session ``contact``/User-Agent --
+    hold a :class:`Session` for that.
 
     Raises:
         AccessLookupError: If the Unpaywall lookup fails.
-        ValueError: If ``article_ids.doi`` is not a valid DOI.
+        ValueError: If ``email`` is not given, or ``article_ids.doi`` is not a
+            valid DOI.
     """
     async with Session() as session:
         return await session.resolve_access(article_ids, email=email)

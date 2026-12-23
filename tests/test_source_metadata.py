@@ -383,9 +383,34 @@ async def test_one_shot_resolve_access_raises_when_the_lookup_fails(patch_transp
         await sessions.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL)
 
 
-async def test_resolve_access_makes_no_request_without_an_email() -> None:
-    async with conftest.answering_session(httpx2.Response(503)) as s:
-        assert await s.resolve_access(ids.ArticleIds(doi=_DOI)) == artifacts.SourceMetadata()
+@pytest.mark.parametrize(
+    'article_ids',
+    [
+        pytest.param(ids.ArticleIds(doi=_DOI), id='with-a-doi'),
+        pytest.param(ids.ArticleIds(pmid='1'), id='without-a-doi'),
+    ],
+)
+@pytest.mark.parametrize('email', [pytest.param(None, id='no-email'), pytest.param('', id='empty-email')])
+async def test_resolve_access_raises_without_an_email_or_a_contact(
+    article_ids: ids.ArticleIds, email: str | None
+) -> None:
+    # The session would answer a request with a 200 record: the error comes before any request.
+    answer = httpx2.Response(200, json={'oa_status': 'gold', 'best_oa_location': {'license': 'cc-by'}})
+    async with conftest.answering_session(answer) as s:
+        with pytest.raises(ValueError, match='email'):
+            await s.resolve_access(article_ids, email=email)
+
+
+async def test_one_shot_resolve_access_raises_without_an_email() -> None:
+    with pytest.raises(ValueError, match='email'):
+        await sessions.resolve_access(ids.ArticleIds(doi=_DOI))
+
+
+async def test_resolve_access_asks_with_the_session_contact_when_no_email_is_passed() -> None:
+    answer = httpx2.Response(200, json={'oa_status': 'gold', 'best_oa_location': {'license': 'cc-by'}})
+    async with conftest.answering_session(answer, contact=_EMAIL) as s:
+        meta = await s.resolve_access(ids.ArticleIds(doi=_DOI))
+    assert meta == artifacts.SourceMetadata(licence='cc-by', access='gold', basis='unpaywall')
 
 
 @pytest.mark.parametrize(

@@ -177,11 +177,11 @@ class AccessLookupError(errors.UpstreamError):
     The Unpaywall lookup failed -- a transport failure, a status other than 200
     or 404 (after the session's retries), or a record it cannot read -- so
     nothing is known about the paper's licence or OA status.  An empty
-    :class:`~litfetch.artifacts.SourceMetadata` states something else: Unpaywall
-    was not asked, or it answered and holds no record or no terms.  A throttled
-    or unavailable Unpaywall may answer a later retry; an email it refuses fails
-    every lookup until the caller corrects it.  The underlying transport or
-    parse error, if any, is chained as ``__cause__``.
+    :class:`~litfetch.artifacts.SourceMetadata` states something else: there was
+    no DOI to ask about, or Unpaywall answered and holds no record or no terms.
+    A throttled or unavailable Unpaywall may answer a later retry; an email it
+    refuses fails every lookup until the caller corrects it.  The underlying
+    transport or parse error, if any, is chained as ``__cause__``.
     """
 
 
@@ -199,14 +199,17 @@ async def resolve_access(
     ``license``, ``access`` from the raw ``oa_status`` -- or an empty one when
     there is no DOI, Unpaywall has no record of it, or the record states neither.
     ``http`` is the :class:`~litfetch._http.Http` to issue the request on;
-    ``email`` identifies the caller per Unpaywall's policy and defaults to the
-    session ``contact`` -- without either, the lookup is skipped (Unpaywall
-    requires it) and the result is empty.
+    ``email`` identifies the caller per Unpaywall's policy, which requires it,
+    and defaults to the session ``contact``.
 
     Raises:
         AccessLookupError: If the Unpaywall lookup fails.
-        ValueError: If ``article_ids.doi`` is not a valid DOI.
+        ValueError: If there is neither an ``email`` nor a session ``contact``
+            (whatever ``article_ids`` holds), or ``article_ids.doi`` is not a
+            valid DOI.
     """
+    if not (email or http.contact):
+        raise ValueError('resolve_access needs an email for Unpaywall: pass email= or set the session contact')
     context = f'Unpaywall record for {article_ids.doi}'
     try:
         data = await unpaywall.fetch_record(article_ids, http=http, email=email)

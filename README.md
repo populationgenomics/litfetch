@@ -170,8 +170,8 @@ if meta.licence is None:
     meta = await resolve_access(ArticleIds(doi='10.1016/j.cell.2020.01.001'), email='you@example.org')
 ```
 
-Unpaywall requires the `email`; without one, or without a DOI, it is not asked
-and the result is empty. `resolve_access` raises `AccessLookupError` when the
+Unpaywall requires the `email`: without one, or a session `contact`,
+`resolve_access` raises `ValueError`. It raises `AccessLookupError` when the
 lookup fails (see [`resolve_access`](docs/api.md#resolve_access)).
 
 ### Resolvers stand alone
