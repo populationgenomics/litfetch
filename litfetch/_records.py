@@ -141,10 +141,18 @@ def field(record: Mapping[str, object], key: str, kind: type[_T] | tuple[type[_T
         RecordLookupError: If the value is of any other type.
     """
     value = record.get(key)
+    kinds = _kinds(kind)
+    wanted = ' or '.join(k.__name__ for k in kinds)
     if value is None or isinstance(value, kind):
+        if isinstance(value, bool) and bool not in kinds:  # bool subclasses int: a JSON true is not a number
+            raise RecordLookupError(f'{context}: {key} is a bool, not a {wanted}')
         return value
-    wanted = ' or '.join(k.__name__ for k in (kind if isinstance(kind, tuple) else (kind,)))
     raise RecordLookupError(f'{context}: {key} is a {type(value).__name__}, not a {wanted}')
+
+
+def _kinds(kind: type | tuple[type, ...]) -> tuple[type, ...]:
+    """Return the type or types a field may be, as a tuple."""
+    return kind if isinstance(kind, tuple) else (kind,)
 
 
 def objects(record: Mapping[str, object], key: str, context: str) -> list[dict]:
