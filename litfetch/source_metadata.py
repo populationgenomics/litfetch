@@ -70,35 +70,36 @@ def _from_jats(content: bytes) -> artifacts.SourceMetadata:
     flagged open only when the ``license-type`` itself says so -- OA status
     proper comes from an authority.
 
-    An article is read from the ``<permissions>`` of its ``<article-meta>``, and
-    a BITS ``<book-part-wrapper>`` (an NCBI Bookshelf book part) from the part's
+    An article is read from the ``<permissions>`` of its ``<article-meta>``
+    (then a ``<license>`` placed directly in it, as older NLM files do), and a
+    BITS ``<book-part-wrapper>`` (an NCBI Bookshelf book part) from the part's
     own ``<book-part-meta>`` first, then the enclosing ``<book-meta>``, so the
-    part's terms win over the book's.  A ``<permissions>`` anywhere else (a
-    figure's, say) states no terms for the article or part itself.  A root with
-    neither is searched whole, in document order.
+    part's terms win over the book's.  A ``<permissions>`` anywhere else in
+    such a document (a figure's, say) states no terms for the article or part
+    itself.  A root with neither block is searched whole, in document order.
     """
     try:
         root = defusedxml.ElementTree.fromstring(content)
     except Exception:
         logger.exception('JATS source-metadata parse failed')
         return artifacts.SourceMetadata()
-    for scope in _licence_scopes(root):
-        meta = _first_licence(scope)
+    for parent in _licence_parents(root):
+        meta = _sibling_licences(parent)
         if meta is not None:
             return meta
     return artifacts.SourceMetadata(basis='artifact')
 
 
-def _licence_scopes(root: ET.Element) -> list[ET.Element]:
-    """Return the subtrees whose ``<license>`` states the article's own terms, most specific first."""
+def _licence_parents(root: ET.Element) -> list[ET.Element]:
+    """Return the elements whose child ``<license>`` elements state the document's own terms, most specific first."""
     if _localname(root.tag) == 'book-part-wrapper':
-        scopes = (_child_path(root, path) for path in _BOOK_PART_PERMISSIONS)
-        return [scope for scope in scopes if scope is not None]
+        blocks = (_child_path(root, path) for path in _BOOK_PART_PERMISSIONS)
+        return [block for block in blocks if block is not None]
     article_meta = next((el for el in root.iter() if _localname(el.tag) == 'article-meta'), None)
     if article_meta is None:
-        return [root]
+        return list(root.iter())
     permissions = _child_path(article_meta, ('permissions',))
-    return [] if permissions is None else [permissions]
+    return [article_meta] if permissions is None else [permissions, article_meta]
 
 
 def _child_path(el: ET.Element, names: Iterable[str]) -> ET.Element | None:
@@ -111,28 +112,24 @@ def _child_path(el: ET.Element, names: Iterable[str]) -> ET.Element | None:
     return el
 
 
-def _first_licence(scope: ET.Element) -> artifacts.SourceMetadata | None:
-    """Return the terms of the first sibling ``<license>`` elements under ``scope`` to state any, else ``None``.
+def _sibling_licences(parent: ET.Element) -> artifacts.SourceMetadata | None:
+    """Return the terms the child ``<license>`` elements of ``parent`` state, else ``None``.
 
-    The ``<license>`` elements of one parent (a ``<permissions>``) are read
-    together: the first that states terms, in document order -- except that one
-    whose only URL is a text-mining ``<ali:license_ref>`` is passed over when a
+    The first that states terms, in document order -- except that one whose
+    only URL is a text-mining ``<ali:license_ref>`` is passed over when a
     sibling states terms.
     """
-    for parent in scope.iter():
-        text_mining: artifacts.SourceMetadata | None = None
-        for el in parent:
-            if _localname(el.tag) != 'license':
-                continue
-            meta, is_text_mining = _licence_terms(el)
-            if meta is None:
-                continue
-            if not is_text_mining:
-                return meta
-            text_mining = text_mining or meta
-        if text_mining is not None:
-            return text_mining
-    return None
+    text_mining: artifacts.SourceMetadata | None = None
+    for el in parent:
+        if _localname(el.tag) != 'license':
+            continue
+        meta, is_text_mining = _licence_terms(el)
+        if meta is None:
+            continue
+        if not is_text_mining:
+            return meta
+        text_mining = text_mining or meta
+    return text_mining
 
 
 def _licence_terms(license_el: ET.Element) -> tuple[artifacts.SourceMetadata | None, bool]:
