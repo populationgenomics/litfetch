@@ -57,8 +57,8 @@ def _json_object(response: httpx2.Response, context: str) -> dict:
         raise RecordLookupError(f'{context}: HTTP {response.status_code}')
     try:
         data = response.json()
-    except ValueError as e:
-        raise RecordLookupError(f'{context}: response is not JSON') from e
+    except (ValueError, RecursionError) as e:  # RecursionError: JSON nested past the parser's depth
+        raise RecordLookupError(f'{context}: response is not JSON the parser can read') from e
     if not isinstance(data, dict):
         raise RecordLookupError(f'{context}: response is a JSON {type(data).__name__}, not an object')
     return data

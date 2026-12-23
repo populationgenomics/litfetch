@@ -1115,6 +1115,12 @@ async def test_lookup_source_raises_on_a_200_that_is_not_json(source_type: _Sour
     assert isinstance(raised.value.__cause__, ValueError)
 
 
+@pytest.mark.parametrize('source_type', _LOOKUP_SOURCE_TYPES)
+async def test_lookup_source_raises_on_json_nested_too_deep_to_parse(source_type: _SourceType) -> None:
+    with pytest.raises(fetchers.ListingError):
+        await _list_from(source_type(), httpx2.Response(200, content=b'[' * 100_000))
+
+
 @pytest.mark.parametrize(
     ('source_type', 'record'),
     [

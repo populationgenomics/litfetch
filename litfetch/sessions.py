@@ -261,7 +261,8 @@ class Session:
                 union missing one source's files is itself a partial listing.
                 Its ``source`` is the failed source's ``name``.
             ValueError: If a source lists a file of a kind outside its
-                ``kinds``: a listing for that kind would have skipped it.
+                ``kinds`` (a listing for that kind would have skipped it), or
+                ``article_ids.doi`` is not a valid DOI.
             TypeError: If ``kind`` is not a :class:`~litfetch.artifacts.FileKind`,
                 or a source's ``kinds`` is not a frozenset of them.
         """
