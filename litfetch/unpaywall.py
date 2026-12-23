@@ -15,6 +15,11 @@ from litfetch import _doi, _http, _records, ids
 _UNPAYWALL_BASE = 'https://api.unpaywall.org/v2'
 
 
+def contact_email(http: _http.Http, email: str | None) -> str | None:
+    """Return the caller's email: ``email``, else the session contact; ``None`` when both are blank."""
+    return (email or '').strip() or (http.contact or '').strip() or None
+
+
 async def fetch_record(
     article_ids: ids.ArticleIds,
     *,
@@ -39,7 +44,7 @@ async def fetch_record(
             other status (Unpaywall answers a missing or refused email, and an
             email over its rate limit, with a 422), or an unreadable body.
     """
-    email = email or http.contact
+    email = contact_email(http, email)
     if not article_ids.doi or not email:
         return None
     url = f'{_UNPAYWALL_BASE}/{_doi.encode_doi_path(article_ids.doi)}'

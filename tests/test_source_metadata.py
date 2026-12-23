@@ -511,10 +511,18 @@ async def test_one_shot_resolve_access_raises_without_an_email() -> None:
         await sessions.resolve_access(ids.ArticleIds(doi=_DOI))
 
 
-async def test_resolve_access_asks_with_the_session_contact_when_no_email_is_passed() -> None:
-    answer = httpx2.Response(200, json={'oa_status': 'gold', 'best_oa_location': {'license': 'cc-by'}})
-    async with conftest.answering_session(answer, contact=_EMAIL) as s:
+@pytest.mark.parametrize('contact', [_EMAIL, f' {_EMAIL} '], ids=['as-given', 'padded'])
+async def test_resolve_access_asks_with_the_session_contact_when_no_email_is_passed(contact: str) -> None:
+    emails = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        emails.append(request.url.params.get('email'))
+        return httpx2.Response(200, json={'oa_status': 'gold', 'best_oa_location': {'license': 'cc-by'}})
+
+    factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))  # noqa: E731
+    async with sessions.Session(client_factory=factory, contact=contact) as s:
         meta = await s.resolve_access(ids.ArticleIds(doi=_DOI))
+    assert emails == [_EMAIL]
     assert meta == artifacts.SourceMetadata(licence='cc-by', access='gold', basis='unpaywall')
 
 

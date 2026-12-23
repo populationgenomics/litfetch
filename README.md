@@ -170,8 +170,8 @@ if meta.licence is None:
     meta = await resolve_access(ArticleIds(doi='10.1016/j.cell.2020.01.001'), email='you@example.org')
 ```
 
-Unpaywall requires the `email`: without one, or a session `contact`,
-`resolve_access` raises `ValueError`. It raises `AccessLookupError` when the
+Unpaywall requires the `email`: without one (or, on a `Session`, its
+`contact`), `resolve_access` raises `ValueError`. It raises `AccessLookupError` when the
 lookup fails (see [`resolve_access`](docs/api.md#resolve_access)).
 
 ### Resolvers stand alone
@@ -198,20 +198,23 @@ Unpaywall for both licence and PDF) is fetched once:
 ```python
 from litfetch import ArticleIds, Session, UpstreamError
 
-unanswered = {}  # papers an upstream gave no usable answer for: ask again later
+unlisted, unresolved = {}, {}  # no usable answer from an upstream: ask again later
 async with Session(contact='you@example.org') as session:
     for doi in dois:
         async with session.scope() as s:
             try:
                 files = await s.list_files(ArticleIds(doi=doi))
+            except UpstreamError as e:
+                unlisted[doi] = e
+            try:
                 access = await s.resolve_access(ArticleIds(doi=doi))
             except UpstreamError as e:
-                unanswered[doi] = e
+                unresolved[doi] = e
 ```
 
-Both calls raise when an upstream gives no usable answer (`ListingError`,
+Each call raises when an upstream gives no usable answer (`ListingError`,
 `AccessLookupError`), so without the `except` one throttled lookup ends the
-batch.
+batch; caught apart, a failed access lookup does not discard the listing.
 
 ## Extending
 

@@ -375,8 +375,8 @@ async def resolve_access(
 
     Raises:
         AccessLookupError: If the Unpaywall lookup fails.
-        ValueError: If ``email`` is not given, or ``article_ids.doi`` is not a
-            valid DOI.
+        ValueError: If ``email`` is not given or is blank, or
+            ``article_ids.doi`` is not a valid DOI.
     """
     async with Session() as session:
         return await session.resolve_access(article_ids, email=email)

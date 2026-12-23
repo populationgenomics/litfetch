@@ -487,12 +487,12 @@ session `contact` and can be overridden here. With neither, `resolve_access`
 raises `ValueError`, whatever `article_ids` holds; it raises the same for an
 `article_ids.doi` that is not a valid DOI.
 
-Raises `AccessLookupError` when the lookup fails — a transport failure, a
-status other than 200 or 404 (after the session's retries) or a record it
-cannot read — so "no answer" is never returned as "no terms". The statuses and
-their caching are
-those of `UnpaywallFileSource` under [`list_files`](#list_files); the underlying
-transport or parse error, when there is one, is chained as `__cause__`.
+Raises `AccessLookupError` when the lookup fails — a transport failure, a status
+other than 200 or 404 (after the session's retries) or a record it cannot read —
+so "no answer" is never returned as "no terms". The statuses and their caching
+are those of `UnpaywallFileSource` under [`list_files`](#list_files); the
+underlying transport or parse error, when there is one, is chained as
+`__cause__`.
 
 ## Relations
 

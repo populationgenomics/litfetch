@@ -1504,7 +1504,7 @@ class _BareFailingSource(_OneFileSource):
         raise fetchers.ListingError
 
 
-async def test_list_files_names_a_source_that_raises_a_listing_error_with_no_message() -> None:
+async def test_a_listing_error_raised_with_no_message_carries_no_status() -> None:
     with pytest.raises(fetchers.ListingError) as raised:
         await sessions.list_files(ids.ArticleIds(doi=_DOI), sources=(_BareFailingSource(),))
     assert raised.value.source == 'bare_failing'
