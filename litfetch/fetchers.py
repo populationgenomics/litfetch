@@ -88,8 +88,10 @@ class ListingError(Exception):
     it keeps the empty listing for a definitive "no files":
     :class:`PmcOaFetcher` does; the bundled sources that make one lookup
     (Unpaywall, Semantic Scholar, Crossref, Springer) report a failed lookup as
-    an empty listing.  Retrying later may succeed; the underlying error, if
-    any, is chained as ``__cause__``.
+    an empty listing.  A transport failure or a 5xx may clear on a later
+    retry; a refused request (a 403) or a response the source cannot read
+    recurs until its cause is fixed.  The underlying error, if any, is chained
+    as ``__cause__``.
     """
 
 
@@ -123,8 +125,10 @@ class FileSource(Protocol):
     ``list_files`` returns both body renditions and supplementary material as
     :class:`~litfetch.artifacts.File` references, each tagged with its
     :class:`~litfetch.artifacts.FileKind`; ``fetch_file`` downloads one of them.
-    A source that cannot complete a listing raises :class:`ListingError`
-    rather than return the files it gathered before the failure.
+    A source reports a listing it could not complete by raising
+    :class:`ListingError`, never by returning the files it gathered before the
+    failure.  Of the bundled sources :class:`PmcOaFetcher` does; the ones that
+    make one lookup report a failed lookup as an empty listing.
     Authentication is per-source and reuses the same ``credentials`` map as body
     fetching; :func:`fetch_file` routes a file back to its source by
     :attr:`~litfetch.artifacts.File.source`.

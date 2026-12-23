@@ -146,9 +146,10 @@ Enumerate the file-set across **all** `sources` (a union, not first-wins).
 
 Raises `ListingError` when a source reports that it cannot complete its listing.
 Nothing is returned, not even the other sources' files, so a union missing that
-source's files is never mistaken for a complete one. The error is transient —
-retry later — and chains the underlying `httpx2` or XML error, when there is
-one, as `__cause__`. Unlike `fetch_body` and `fetch_file`, whose `None` lets a
+source's files is never mistaken for a complete one. A transport failure or a
+5xx may clear on a later retry; a refused request (a 403) or a response the
+source cannot read recurs until its cause is fixed. The error chains the
+underlying `httpx2` or XML error, when there is one, as `__cause__`. Unlike `fetch_body` and `fetch_file`, whose `None` lets a
 ladder move on, a listing has no next rung: the caller records what it returns
 as the file-set.
 
@@ -199,8 +200,10 @@ class FileSource(Protocol):
     ) -> Blob | None
 ```
 
-A `list_files` that cannot complete its listing raises `ListingError` rather
-than return the files gathered before the failure.
+A `list_files` reports a listing it could not complete by raising
+[`ListingError`](#errors), never by returning the files gathered before the
+failure. Of the bundled sources only `PmcOaFetcher` does; see
+[`list_files`](#list_files).
 
 ### Bundled file sources
 
@@ -388,7 +391,7 @@ but returns it **raw** — mapping to an SPDX id is the consumer's job. The
 ### `extract_source_metadata`
 
 ```python
-def extract_source_metadata(blob: Blob) -> SourceMetadata
+def extract_source_metadata(blob: Blob, *, as_of: datetime.date | None = None) -> SourceMetadata
 ```
 
 Read the licence *from the body bytes* — JATS `<permissions>/<license>` or
@@ -397,11 +400,23 @@ exactly those bytes). A BITS `<book-part-wrapper>` (a Bookshelf book part) is
 read from the part's own `<book-part-meta>` first, then the book's
 `<book-meta>`, so the part's terms win over the book's. For JATS, `licence` is
 the URL the `<license>` states — its own `xlink:href`, else an
-`<ali:license_ref>` not marked `specific-use="textmining"` (or `"tdm"`), else any
-`<ali:license_ref>`, else the http(s) target of its `<ext-link>`s when they all
-name one — and only when it states none, its `license-type` word, then its
-text. A JATS, BITS or Elsevier document that parses and states no licence
-returns `licence` and `access` `None` with `basis='artifact'`. An empty
+`<ali:license_ref>` not marked `specific-use="textmining"` (or `"tdm"`), else a
+text-mining `<ali:license_ref>`, else the Creative Commons deed its
+`<ext-link>`s name when they name one — and only when it states none, its
+`license-type` word, then its text. Any other `<ext-link>` (a permissions desk,
+a publisher's terms page) is prose, not a statement of the licence.
+
+An `<ali:license_ref>` takes effect on its `start_date`, or from publication
+without one. The one read is the latest in force on `as_of` (default: today,
+UTC), so a licence that starts after an embargo is not reported before it
+starts. When `<permissions>` holds several `<license>` elements the first that
+states terms is read, except that one holding only a text-mining
+`<ali:license_ref>` is passed over for a later one.
+
+A document that parses and states no licence
+returns `licence` and `access` `None` with `basis='artifact'`; the root element
+is not checked, so this holds for any well-formed XML under a JATS or Elsevier
+media type. An empty
 `SourceMetadata` (all `None`) means the bytes were not read: a media type that
 carries no licence (e.g. PDF), or a body that does not parse. Synchronous — it
 parses bytes you already hold.
@@ -499,6 +514,16 @@ class SourceMetadata:
     access: str | None = None    # raw: e.g. 'open-access', an Unpaywall oa_status
     basis: str | None = None     # 'artifact' (from bytes) or 'unpaywall' (asserted)
 ```
+
+## Errors
+
+```python
+class ListingError(Exception)
+```
+
+Raised by [`list_files`](#list_files) when a source could not enumerate the
+whole file-set, so nothing is known about which files exist. The underlying
+`httpx2` or XML error, when there is one, is chained as `__cause__`.
 
 ## Credentials
 

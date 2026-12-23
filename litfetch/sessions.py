@@ -247,9 +247,10 @@ class Session:
         ``sources`` defaults to :func:`~litfetch.fetchers.default_file_sources`.
 
         Raises:
-            ListingError: If any source could not complete its listing; the
-                other sources' files are not returned on their own, since a
-                union missing one source's files is itself a partial listing.
+            ListingError: If a source raises it for a listing it could not
+                complete (of the bundled sources only ``PmcOaFetcher`` does);
+                the other sources' files are not returned on their own, since
+                a union missing one source's files is itself a partial listing.
         """
         chosen = tuple(sources) if sources is not None else fetchers_.default_file_sources()
         found: list[artifacts.File] = []

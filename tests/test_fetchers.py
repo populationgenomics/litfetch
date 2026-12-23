@@ -710,6 +710,13 @@ async def test_list_files_returns_every_page_of_a_paged_listing() -> None:
     assert [f.filename for f in files] == ['PMC9.1.xml', 'fig1.jpg', 'fig2.jpg', 'data.csv']
 
 
+async def test_list_files_chains_the_transport_error_that_failed_the_listing() -> None:
+    async with _paged_bucket({None: httpx2.ConnectError}) as s:
+        with pytest.raises(fetchers.ListingError) as raised:
+            await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+    assert isinstance(raised.value.__cause__, httpx2.ConnectError)
+
+
 async def test_list_files_returns_nothing_for_an_empty_prefix() -> None:
     async with _paged_bucket({None: _s3_page([])}) as s:
         files = await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
