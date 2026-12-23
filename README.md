@@ -153,8 +153,9 @@ for file in files:
 
 A listing that any source cannot complete raises `ListingError`, whose
 `source` names the source that failed: a failed lookup is never reported as no
-files. An empty tuple means every source completed its listing and none listed a
-file (see [`list_files`](docs/api.md#list_files)).
+files. An empty tuple means every source asked completed its listing and none
+listed a file. With `kind` set, only the sources that can list that kind are
+asked (see [`list_files`](docs/api.md#list_files)).
 
 ### Access terms
 
@@ -206,7 +207,8 @@ async with Session() as session:
   `requires: frozenset[str]` of the `ArticleIds` fields it needs, and an async
   `fetch(ids, *, credentials, http)` returning a body `Blob` or `None`.
   Add it to a `fetchers=` list (or your own `default_fetchers`).
-- **A new file source:** implement the `FileSource` protocol — a `name`, and
+- **A new file source:** implement the `FileSource` protocol — a `name`, the
+  `kinds` of file it can list, and
   async `list_files(ids, ...)` / `fetch_file(file, ...)` — to enumerate and
   materialise an article's file-set (body renditions and supplementary alike).
   `list_files` raises `ListingError` when it cannot complete its listing.

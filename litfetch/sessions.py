@@ -243,23 +243,32 @@ class Session:
     ) -> tuple[artifacts.File, ...]:
         """Enumerate an article's file-set across every source (a union, not first-wins).
 
-        Pass ``kind`` to keep only body renditions or only supplementary material.
-        ``sources`` defaults to :func:`~litfetch.fetchers.default_file_sources`.
+        Pass ``kind`` to keep only body renditions or only supplementary material;
+        a source whose ``kinds`` excludes it is not asked.  ``sources`` defaults to
+        :func:`~litfetch.fetchers.default_file_sources`.
 
         Raises:
-            ListingError: If any source could not complete its listing; the
-                other sources' files are not returned on their own, since a
+            ListingError: If any source asked could not complete its listing;
+                the other sources' files are not returned on their own, since a
                 union missing one source's files is itself a partial listing.
                 Its ``source`` is the failed source's ``name``.
+            ValueError: If a source lists a file of a kind outside its
+                ``kinds``: a listing for that kind would have skipped it.
         """
         chosen = tuple(sources) if sources is not None else fetchers_.default_file_sources()
         found: list[artifacts.File] = []
         for source in chosen:
+            if kind is not None and kind not in source.kinds:
+                continue
             try:
-                found.extend(await source.list_files(article_ids, credentials=credentials, http=self))
+                listed = await source.list_files(article_ids, credentials=credentials, http=self)
             except fetchers_.ListingError as e:
                 e.source = source.name
                 raise
+            undeclared = sorted({file.kind.value for file in listed if file.kind not in source.kinds})
+            if undeclared:
+                raise ValueError(f'source {source.name!r} listed {undeclared} files, outside its declared kinds')
+            found.extend(listed)
         if kind is not None:
             found = [file for file in found if file.kind is kind]
         return tuple(found)

@@ -787,6 +787,7 @@ class _OneFileSource:
     """A file source that always lists one PDF."""
 
     name = 'one_file'
+    kinds = frozenset({artifacts.FileKind.BODY})
 
     async def list_files(
         self,
@@ -1218,3 +1219,64 @@ async def test_relisting_without_the_failed_source_returns_the_other_sources_fil
         files = await s.list_files(ids.ArticleIds(doi=_DOI), sources=remaining)
     assert raised.value.source == 'semantic_scholar'
     assert [f.source for f in files] == ['one_file']
+
+
+# --- kind: only the sources that can list it are asked ---------------------
+
+
+async def _list_supplementary_from(source: fetchers.FileSource, answer: httpx2.Response) -> tuple[artifacts.File, ...]:
+    """List ``_DOI``'s supplementary files from ``source`` alone, any request it makes getting ``answer``."""
+    async with conftest.answering_session(answer) as s:
+        return await s.list_files(
+            ids.ArticleIds(doi=_DOI),
+            sources=(source,),
+            kind=artifacts.FileKind.SUPPLEMENTARY,
+            credentials=_SPRINGER_META_CREDS,
+        )
+
+
+@pytest.mark.parametrize(('source', 'name'), _LOOKUP_SOURCES)
+async def test_supplementary_listing_does_not_ask_a_body_only_source(source: fetchers.FileSource, name: str) -> None:
+    del name
+    assert await _list_supplementary_from(source, httpx2.Response(503)) == ()
+
+
+async def test_supplementary_listing_with_default_sources_asks_the_pmc_bucket_alone() -> None:
+    hosts = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        hosts.append(request.url.host)
+        if request.url.host == 'pmc-oa-opendata.s3.amazonaws.com':
+            return _s3_page(['PMC9.1/PMC9.1.xml', 'PMC9.1/data.csv'])
+        return httpx2.Response(503)
+
+    factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))  # noqa: E731
+    async with sessions.Session(client_factory=factory, retry=_http.RetryPolicy(max_attempts=1), contact=_EMAIL) as s:
+        files = await s.list_files(
+            ids.ArticleIds(pmcid='PMC9', doi=_DOI),
+            kind=artifacts.FileKind.SUPPLEMENTARY,
+            credentials=_SPRINGER_META_CREDS,
+        )
+    assert [f.filename for f in files] == ['data.csv']
+    assert hosts == ['pmc-oa-opendata.s3.amazonaws.com']
+
+
+async def test_body_listing_fails_when_a_body_source_fails() -> None:
+    chosen = (_OneFileSource(), fetchers.SemanticScholarFileSource())
+    async with conftest.answering_session(httpx2.Response(429)) as s:
+        with pytest.raises(fetchers.ListingError) as raised:
+            await s.list_files(ids.ArticleIds(doi=_DOI), sources=chosen, kind=artifacts.FileKind.BODY)
+    assert raised.value.source == 'semantic_scholar'
+
+
+class _UndeclaredKindSource(_OneFileSource):
+    """A file source that declares supplementary files only, and lists a body file."""
+
+    name = 'undeclared_kind'
+    kinds = frozenset({artifacts.FileKind.SUPPLEMENTARY})
+
+
+async def test_session_list_files_rejects_a_file_of_a_kind_its_source_does_not_declare() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        with pytest.raises(ValueError, match='undeclared_kind'):
+            await s.list_files(ids.ArticleIds(doi=_DOI), sources=(_UndeclaredKindSource(),))

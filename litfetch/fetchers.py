@@ -166,9 +166,14 @@ class FileSource(Protocol):
     Authentication is per-source and reuses the same ``credentials`` map as body
     fetching; :func:`fetch_file` routes a file back to its source by
     :attr:`~litfetch.artifacts.File.source`.
+
+    ``kinds`` names every :class:`~litfetch.artifacts.FileKind` the source can
+    list.  A listing asked for one kind skips a source that cannot list it, so
+    that source's failure does not fail the listing.
     """
 
     name: str
+    kinds: frozenset[artifacts.FileKind]
 
     async def list_files(
         self,
@@ -352,6 +357,7 @@ class PmcOaFetcher:
 
     name = 'pmc_oa_s3'
     requires = frozenset({'pmcid'})
+    kinds = frozenset({artifacts.FileKind.BODY, artifacts.FileKind.SUPPLEMENTARY})
 
     async def fetch(
         self,
@@ -836,6 +842,7 @@ class UnpaywallFileSource:
     """
 
     name = 'unpaywall'
+    kinds = frozenset({artifacts.FileKind.BODY})
 
     def __init__(self, *, email: str | None = None) -> None:
         self._email = email
@@ -902,6 +909,7 @@ class SemanticScholarFileSource:
     """
 
     name = 'semantic_scholar'
+    kinds = frozenset({artifacts.FileKind.BODY})
 
     async def list_files(
         self,
@@ -962,6 +970,7 @@ class CrossrefFileSource:
     """
 
     name = 'crossref_tdm'
+    kinds = frozenset({artifacts.FileKind.BODY})
 
     async def list_files(
         self,
@@ -1063,6 +1072,7 @@ class SpringerFileSource:
     """
 
     name = 'springer'
+    kinds = frozenset({artifacts.FileKind.BODY})
 
     async def list_files(
         self,
