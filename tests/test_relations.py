@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import httpx2
+import pytest
 
 from litfetch import ids, relations, sessions
 from tests import conftest
@@ -82,6 +83,19 @@ async def test_related_ids_noop_without_doi() -> None:
 async def test_related_ids_empty_when_the_crossref_lookup_fails() -> None:
     async with conftest.answering_session(httpx2.Response(503)) as s:
         assert await s.related_ids(ids.ArticleIds(doi=_PUB)) == ()
+
+
+@pytest.mark.parametrize(
+    'answer',
+    [
+        pytest.param(httpx2.Response(200, json=['not', 'an', 'object']), id='not-an-object'),
+        pytest.param(httpx2.Response(200, json={'collection': ['none']}), id='entry-not-an-object'),
+        pytest.param(httpx2.Response(503), id='error-status'),
+    ],
+)
+async def test_related_ids_empty_when_the_preprint_server_gives_no_usable_answer(answer: httpx2.Response) -> None:
+    async with conftest.answering_session(answer) as s:
+        assert await s.related_ids(ids.ArticleIds(doi=_PRE)) == ()
 
 
 async def test_related_ids_empty_when_the_crossref_work_is_of_another_shape() -> None:

@@ -23,7 +23,8 @@ def paper_id(article_ids: ids.ArticleIds) -> str | None:
     if article_ids.pmid:
         return f'PMID:{article_ids.pmid}'
     if article_ids.pmcid:
-        return f'PMCID:{article_ids.pmcid}'
+        # S2 keys a PMCID by its number: `PMCID:PMC123` answers 404 for a paper `PMCID:123` finds.
+        return f'PMCID:{article_ids.pmcid.upper().removeprefix("PMC")}'
     return None
 
 

@@ -20,8 +20,6 @@ import enum
 import logging
 from typing import NamedTuple
 
-import httpx2
-
 from litfetch import _doi, _http, _records, crossref, ids
 
 logger = logging.getLogger(__name__)
@@ -79,25 +77,19 @@ async def related_ids(article_ids: ids.ArticleIds, *, http: _http.Http) -> tuple
 
 
 async def _biorxiv_published(http: _http.Http, doi: str) -> str | None:
-    """Return the published DOI bioRxiv/medRxiv records for preprint ``doi``."""
+    """Return the published DOI bioRxiv/medRxiv records for preprint ``doi``; a lookup that fails is logged."""
     for server in _BIORXIV_SERVERS:
         url = f'{_BIORXIV_DETAILS_BASE}/{server}/{_doi.encode_doi_path(doi)}'
+        context = f'{server} details for {doi}'
         try:
-            resp = await http.get(url)
-        except httpx2.HTTPError:
-            logger.exception('bioRxiv details lookup failed for %s', url)
+            details = await _records.get_json_object(http, url, context=context)
+            collection = _records.objects(details, 'collection', context)
+            published = _records.field(collection[-1], 'published', str, context) if collection else None
+        except _records.RecordLookupError as e:
+            logger.warning('Published version not found: %s', e)
             continue
-        if resp.status_code != 200:
-            continue
-        try:
-            collection = resp.json().get('collection') or []
-        except ValueError:
-            logger.warning('bioRxiv details returned a non-JSON response for %s', url)
-            continue
-        if collection:
-            published = collection[-1].get('published')
-            if published and published != 'NA':
-                return published
+        if published and published != 'NA':
+            return published
     return None
 
 

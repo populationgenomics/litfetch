@@ -1076,12 +1076,7 @@ _LOOKUP_SOURCES = [
     pytest.param(fetchers.CrossrefFileSource, 'crossref_tdm', id='crossref_tdm'),
     pytest.param(fetchers.SpringerFileSource, 'springer', id='springer'),
 ]
-_LOOKUP_SOURCE_TYPES = [
-    fetchers.UnpaywallFileSource,
-    fetchers.SemanticScholarFileSource,
-    fetchers.CrossrefFileSource,
-    fetchers.SpringerFileSource,
-]
+_LOOKUP_SOURCE_TYPES = [source.values[0] for source in _LOOKUP_SOURCES]
 _SourceType = type[fetchers.FileSource]
 
 
@@ -1204,6 +1199,32 @@ async def test_lookup_source_lists_nothing_when_the_upstream_has_no_record(sourc
 async def test_springer_filesource_lists_nothing_when_no_record_matches() -> None:
     answer = httpx2.Response(200, json={'result': [{'total': '0'}], 'records': []})
     assert await _list_from(fetchers.SpringerFileSource(), answer) == ()
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        pytest.param({'status': 'Fail', 'message': 'quota exceeded'}, id='no-records'),
+        pytest.param({'result': [{'total': '0'}], 'records': None}, id='null-records'),
+    ],
+)
+async def test_springer_filesource_raises_on_an_answer_without_records(body: dict[str, object]) -> None:
+    with pytest.raises(fetchers.ListingError, match='records'):
+        await _list_from(fetchers.SpringerFileSource(), httpx2.Response(200, json=body))
+
+
+async def test_semantic_scholar_filesource_asks_for_a_pmcid_by_its_number() -> None:
+    paths = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.path)
+        return httpx2.Response(200, json={'openAccessPdf': {'url': 'https://host.example/paper.pdf'}})
+
+    factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))  # noqa: E731
+    async with sessions.Session(client_factory=factory) as s:
+        files = await s.list_files(ids.ArticleIds(pmcid='PMC5334499'), sources=(fetchers.SemanticScholarFileSource(),))
+    assert paths == ['/graph/v1/paper/PMCID:5334499']
+    assert [f.uri for f in files] == ['https://host.example/paper.pdf']
 
 
 async def test_springer_filesource_raises_on_a_404() -> None:

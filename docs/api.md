@@ -162,7 +162,8 @@ Every bundled source raises it:
   failure, an error status (after the session's retries), a redirect or a 200
   it cannot read. "The upstream has no record of the article" is not a failure
   and lists nothing: a 404 from Unpaywall, Semantic Scholar or Crossref, and a
-  200 with no matching record from Springer. One redirect is followed:
+  200 whose `records` is empty from Springer (a 200 without `records` is a
+  failure). One redirect is followed:
   Crossref's from an aliased DOI to its primary record.
 
 So a listing fails while any one source that makes a request is failing. A
@@ -198,7 +199,9 @@ An empty tuple means every source asked completed its listing and none listed a
 file of the `kind` asked for. A source makes no request and lists nothing when
 it lacks what the request needs: an identifier in `article_ids` (no `pmcid` for
 `PmcOaFetcher`), a contact for `UnpaywallFileSource`, a `springer_meta_api_key`
-for `SpringerFileSource`.
+for `SpringerFileSource`. That is not an error, so a file-set recorded without
+a contact or without the Springer key holds nothing from that source and
+nothing says so: configure both to have those sources asked.
 
 ### `fetch_file`
 
@@ -239,8 +242,10 @@ class FileSource(Protocol):
 ```
 
 A `list_files` that cannot complete its listing raises `ListingError` rather
-than return the files gathered before the failure, or none; an empty tuple
-states that the article has no file at that source. `kinds` names every
+than return the files gathered before the failure, or none. An empty tuple
+states that the source found no file: its upstream holds none for the article,
+or the source did not ask for want of an identifier, contact or credential.
+`kinds` names every
 `FileKind` the source can list and is required: `Session.list_files` raises
 `TypeError` for a source whose `kinds` is not a frozenset of `FileKind`, and
 `ValueError` for a listed file of a kind its source does not declare.
@@ -560,12 +565,13 @@ class SourceMetadata:
 ## Errors
 
 ```python
-class ListingError(Exception)
+class ListingError(Exception)        # .source: str | None
 ```
 
 Raised by [`list_files`](#list_files) when a source could not enumerate the
-whole file-set, so nothing is known about which files exist. The underlying
-`httpx2` or XML error, when there is one, is chained as `__cause__`.
+whole file-set, so nothing is known about which files exist. `source` is the
+`name` of the source that failed. The underlying transport or parse error, when
+there is one, is chained as `__cause__`.
 
 ## Credentials
 
