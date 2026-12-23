@@ -100,6 +100,8 @@ class ListingError(errors.UpstreamError):
             :meth:`~litfetch.sessions.Session.list_files` so a caller can list
             again without it; ``None`` on an error from a source called
             directly.
+        status: The HTTP status the upstream answered with, when that status
+            is the failure; else ``None``.
     """
 
     source: str | None = None
@@ -111,7 +113,7 @@ def _listing() -> Iterator[None]:
     try:
         yield
     except _records.RecordLookupError as e:
-        raise ListingError(str(e)) from e.__cause__
+        raise ListingError(str(e), status=e.status) from e.__cause__
 
 
 class Fetcher(Protocol):
@@ -441,7 +443,7 @@ class PmcOaFetcher:
             except httpx2.HTTPError as e:
                 raise ListingError(f'{context}: transport failure') from e
             if resp.status_code != 200:
-                raise ListingError(f'{context}: HTTP {resp.status_code}')
+                raise ListingError(f'{context}: HTTP {resp.status_code}', status=resp.status_code)
             page_keys, token = _parse_s3_page(resp.content, context=context)
             keys.extend(page_keys)
             if token is None:

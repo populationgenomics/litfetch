@@ -234,8 +234,11 @@ class AccessLookupError(errors.UpstreamError):
     :class:`~litfetch.artifacts.SourceMetadata` states something else: there was
     no DOI to ask about, or Unpaywall answered and holds no record or no terms.
     A throttled or unavailable Unpaywall may answer a later retry; an email it
-    refuses fails every lookup until the caller corrects it.  The underlying
-    transport or parse error, if any, is chained as ``__cause__``.
+    refuses fails every lookup until the caller corrects it.  ``status`` holds
+    the HTTP status when a status is the failure, which tells those apart except
+    for a 422: Unpaywall sends it both for an email it refuses and for one over
+    its rate limit.  The underlying transport or parse error, if any, is chained
+    as ``__cause__``.
     """
 
 
@@ -273,7 +276,7 @@ async def resolve_access(
         licence = (_records.field(best, 'license', str, context) if best else None) or None
         access = _records.field(data, 'oa_status', str, context) or None
     except _records.RecordLookupError as e:
-        raise AccessLookupError(str(e)) from e.__cause__
+        raise AccessLookupError(str(e), status=e.status) from e.__cause__
     if licence is None and access is None:
         return artifacts.SourceMetadata()
     return artifacts.SourceMetadata(licence=licence, access=access, basis='unpaywall')

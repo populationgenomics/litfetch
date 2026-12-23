@@ -14,4 +14,14 @@ class UpstreamError(Exception):
     the operation does not take as an answer (after the session's retries), or a
     response it cannot read, so nothing is known about what was asked.  The
     underlying transport or parse error, if any, is chained as ``__cause__``.
+
+    Attributes:
+        status: The HTTP status the upstream answered with, when that status is
+            the failure; ``None`` for a transport failure or a response that
+            could not be read.
     """
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        """Record the failure's ``message`` and, when a status is the failure, that ``status``."""
+        super().__init__(message)
+        self.status = status

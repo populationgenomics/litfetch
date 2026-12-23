@@ -718,6 +718,13 @@ async def test_list_files_chains_the_transport_error_that_failed_the_listing() -
     assert isinstance(raised.value.__cause__, httpx2.ConnectError)
 
 
+async def test_list_files_error_carries_the_status_the_bucket_answered() -> None:
+    async with _paged_bucket({None: httpx2.Response(403)}) as s:
+        with pytest.raises(fetchers.ListingError) as raised:
+            await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+    assert raised.value.status == 403
+
+
 async def test_list_files_returns_nothing_for_an_empty_prefix() -> None:
     async with _paged_bucket({None: _s3_page([])}) as s:
         files = await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
@@ -1108,6 +1115,7 @@ async def test_lookup_source_raises_on_an_error_status(source_type: _SourceType,
     with pytest.raises(fetchers.ListingError) as raised:
         await _list_from(source_type(), httpx2.Response(status, json={'error': 'refused'}))
     assert raised.value.source == name
+    assert raised.value.status == status
 
 
 @pytest.mark.parametrize(('source_type', 'name'), _LOOKUP_SOURCES)

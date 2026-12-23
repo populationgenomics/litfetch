@@ -417,8 +417,9 @@ async def test_resolve_access_empty_on_not_found(patch_transport: conftest.Insta
 @pytest.mark.parametrize('status', [403, 422, 429, 503])
 async def test_resolve_access_raises_on_an_error_status(status: int) -> None:
     async with conftest.answering_session(httpx2.Response(status)) as s:
-        with pytest.raises(litfetch.AccessLookupError):
+        with pytest.raises(litfetch.AccessLookupError) as raised:
             await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL)
+    assert raised.value.status == status
 
 
 async def test_resolve_access_raises_on_a_transport_failure() -> None:
@@ -426,6 +427,7 @@ async def test_resolve_access_raises_on_a_transport_failure() -> None:
         with pytest.raises(litfetch.AccessLookupError) as raised:
             await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL)
     assert isinstance(raised.value.__cause__, httpx2.ConnectError)
+    assert raised.value.status is None
 
 
 async def test_resolve_access_raises_on_a_200_that_is_not_json() -> None:
@@ -467,11 +469,17 @@ async def test_one_shot_resolve_access_raises_when_the_lookup_fails(patch_transp
 async def test_resolve_access_raises_without_an_email_or_a_contact(
     article_ids: ids.ArticleIds, email: str | None
 ) -> None:
-    # The session would answer a request with a 200 record: the error comes before any request.
-    answer = httpx2.Response(200, json={'oa_status': 'gold', 'best_oa_location': {'license': 'cc-by'}})
-    async with conftest.answering_session(answer) as s:
+    requests = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, json={'oa_status': 'gold', 'best_oa_location': {'license': 'cc-by'}})
+
+    factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))  # noqa: E731
+    async with sessions.Session(client_factory=factory) as s:
         with pytest.raises(ValueError, match='email'):
             await s.resolve_access(article_ids, email=email)
+    assert requests == []
 
 
 async def test_one_shot_resolve_access_raises_without_an_email() -> None:
