@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import datetime
-
 import httpx2
 import pytest
 
@@ -196,86 +194,42 @@ def test_jats_licence_prefers_reading_licence_ref_over_text_mining_one(specific_
     assert meta.licence == _READING_URL
 
 
-_EMBARGO_URL = 'https://publisher.example/accepted-manuscript-terms'
-
-
-@pytest.mark.parametrize(
-    ('as_of', 'licence'),
-    [
-        pytest.param(datetime.date(2027, 5, 31), _EMBARGO_URL, id='the-day-before-the-later-licence-starts'),
-        pytest.param(datetime.date(2027, 6, 1), _READING_URL, id='the-day-the-later-licence-starts'),
-    ],
-)
-def test_jats_licence_is_the_licence_ref_in_force_on_the_date_asked_for(as_of: datetime.date, licence: str) -> None:
-    content = _jats_licence(
-        f'<ali:license_ref start_date="2027-06-01">{_READING_URL}</ali:license_ref>'
-        f'<ali:license_ref start_date="2026-06-01">{_EMBARGO_URL}</ali:license_ref>'
-    )
-    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML), as_of=as_of)
-    assert meta.licence == licence
-
-
-def test_jats_licence_ref_not_yet_in_force_leaves_the_license_type() -> None:
-    content = _jats_licence(
-        f'<ali:license_ref start_date="2027-06-01">{_READING_URL}</ali:license_ref>', license_type='author-manuscript'
-    )
-    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML), as_of=datetime.date(2027, 5, 31))
-    assert meta.licence == 'author-manuscript'
-
-
-def test_jats_licence_ref_not_yet_in_force_is_not_reported_from_the_prose_that_announces_it() -> None:
-    content = _jats_licence(
-        f'<ali:license_ref start_date="2027-06-01">{_READING_URL}</ali:license_ref>'
-        f'<license-p>From June 2027: <ext-link xlink:href="{_READING_URL}">CC BY-NC</ext-link>.</license-p>'
-    )
-    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML), as_of=datetime.date(2027, 5, 31))
-    assert meta.licence is not None
-    assert meta.licence.startswith('From June 2027')
-    assert _READING_URL not in meta.licence
-
-
-def test_jats_licence_ref_alone_not_yet_in_force_states_no_licence() -> None:
-    content = _jats_licence(f'<ali:license_ref start_date="2027-06-01">{_READING_URL}</ali:license_ref>')
-    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML), as_of=datetime.date(2027, 5, 31))
-    assert meta == artifacts.SourceMetadata(basis='artifact')
-
-
-def test_jats_licence_ref_starting_in_the_far_future_is_passed_over_by_default() -> None:
-    content = _jats_licence(
-        f'<ali:license_ref start_date="9999-12-31">{_READING_URL}</ali:license_ref>', license_type='author-manuscript'
-    )
+def test_jats_licence_ref_is_read_as_stated_whatever_its_start_date() -> None:
+    content = _jats_licence(f'<ali:license_ref start_date="9999-12-31">{_READING_URL}</ali:license_ref>')
     meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
-    assert meta.licence == 'author-manuscript'
-
-
-def test_jats_licence_ref_start_date_with_a_time_is_read_as_its_date() -> None:
-    content = _jats_licence(
-        f'<ali:license_ref start_date="2027-06-01T00:00:00Z">{_READING_URL}</ali:license_ref>',
-        license_type='author-manuscript',
-    )
-    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML), as_of=datetime.date(2027, 6, 1))
     assert meta.licence == _READING_URL
 
 
-@pytest.mark.parametrize('start_date', ['June 2027', '20270601', '2027-13-01'])
-def test_jats_licence_ref_with_an_unreadable_start_date_is_passed_over(start_date: str) -> None:
-    content = _jats_licence(
-        f'<ali:license_ref start_date="{start_date}">{_READING_URL}</ali:license_ref>',
-        license_type='author-manuscript',
-    )
-    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML), as_of=datetime.date(2030, 1, 1))
-    assert meta.licence == 'author-manuscript'
+_FIGURE_WITH_LICENCE = (
+    b'<body><fig><permissions><license license-type="open-access">'
+    b'<license-p>Reproduced with permission of the invented society.</license-p>'
+    b'</license></permissions></fig></body>'
+)
+
+
+@pytest.mark.parametrize(
+    'article_permissions',
+    [
+        pytest.param('<license></license>', id='a-licence-that-states-nothing'),
+        pytest.param('<copyright-year>2026</copyright-year>', id='no-licence'),
+    ],
+)
+def test_jats_figure_licence_is_not_read_as_the_article_licence(article_permissions: str) -> None:
+    content = _jats_permissions(article_permissions).replace(b'</front>', b'</front>' + _FIGURE_WITH_LICENCE)
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata(basis='artifact')
+
+
+def test_jats_figure_licence_is_not_read_for_an_article_without_permissions() -> None:
+    content = _MINIMAL_JATS.replace(b'<body/>', _FIGURE_WITH_LICENCE)
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata(basis='artifact')
 
 
 def test_jats_article_licence_holding_only_a_text_mining_ref_is_not_replaced_by_a_figure_licence() -> None:
     content = _jats_permissions(
         f'<license><ali:license_ref specific-use="textmining">{_TEXT_MINING_URL}</ali:license_ref></license>'
-    ).replace(
-        b'</front>',
-        b'</front><body><fig><permissions><license license-type="open-access">'
-        b'<license-p>Reproduced with permission of the invented society.</license-p>'
-        b'</license></permissions></fig></body>',
-    )
+    ).replace(b'</front>', b'</front>' + _FIGURE_WITH_LICENCE)
     meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
     assert meta == artifacts.SourceMetadata(licence=_TEXT_MINING_URL, access=None, basis='artifact')
 

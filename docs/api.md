@@ -437,32 +437,30 @@ but returns it **raw** — mapping to an SPDX id is the consumer's job. The
 ### `extract_source_metadata`
 
 ```python
-def extract_source_metadata(blob: Blob, *, as_of: datetime.date | None = None) -> SourceMetadata
+def extract_source_metadata(blob: Blob) -> SourceMetadata
 ```
 
 Read the licence *from the body bytes* — JATS `<permissions>/<license>` or
 Elsevier `<openaccessUserLicense>` — with `basis='artifact'` (authoritative for
-exactly those bytes). A BITS `<book-part-wrapper>` (a Bookshelf book part) is
-read from the part's own `<book-part-meta>` first, then the book's
-`<book-meta>`, so the part's terms win over the book's. For JATS, `licence` is
-the URL the `<license>` states — its own `xlink:href`, else an
-`<ali:license_ref>` not marked `specific-use="textmining"` (or `"tdm"`), else a
-text-mining `<ali:license_ref>`, else the Creative Commons licence its
-`<ext-link>`s name when they name one (the deed and its legal code are one
-licence; a deed beside a CC0 data waiver is two) — and only when it states none,
-its `license-type` word, then its text. Any other `<ext-link>` (a permissions
-desk, a publisher's terms page) is prose, not a statement of the licence.
+exactly those bytes). A JATS article is read from the `<permissions>` of its
+`<article-meta>`; a BITS `<book-part-wrapper>` (a Bookshelf book part) from the
+part's own `<book-part-meta>` first, then the book's `<book-meta>`, so the
+part's terms win over the book's. A `<permissions>` anywhere else (a figure's)
+states no terms for the article.
 
-An `<ali:license_ref>` takes effect on its `start_date`, or from publication
-without one. The one read is the latest in force on `as_of` (default: today,
-UTC), so a licence that starts after an embargo is not reported before it
-starts: while none of a `<license>`'s `<ali:license_ref>`s is in force its
-`<ext-link>`s are not read, and the text reported leaves the refs out. A
-`start_date` that is not an ISO date is logged and its ref passed over. When a
-`<permissions>` holds several `<license>` elements the first that states terms
-is read, except that one holding only a text-mining `<ali:license_ref>` is
-passed over for a sibling; a `<license>` elsewhere in the document (a figure's)
-never replaces it.
+For JATS, `licence` is the URL the `<license>` states — its own `xlink:href`,
+else its first `<ali:license_ref>` not marked `specific-use="textmining"` (or
+`"tdm"`), else its first text-mining `<ali:license_ref>`, else the Creative
+Commons licence its `<ext-link>`s name when they name one (the deed and its
+legal code are one licence; a deed beside a CC0 data waiver is two) — and only
+when it states none, its `license-type` word, then its text. Any other
+`<ext-link>` (a permissions desk, a publisher's terms page) is prose, not a
+statement of the licence. When `<permissions>` holds several `<license>`
+elements the first that states terms is read, except that one holding only a
+text-mining `<ali:license_ref>` is passed over for a sibling.
+
+An `<ali:license_ref>` is read as stated: its `start_date` is not consulted, so
+a licence dated to start after an embargo is reported before that date.
 
 A document that parses and states no licence returns `licence` and `access`
 `None` with `basis='artifact'`; the root element is not checked, so this holds
