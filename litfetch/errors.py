@@ -17,11 +17,14 @@ class UpstreamError(Exception):
 
     Attributes:
         status: The HTTP status the upstream answered with, when that status is
-            the failure; ``None`` for a transport failure or a response that
-            could not be read.
+            the failure (a 3xx is a redirect the lookup did not follow);
+            ``None`` for a transport failure or a response that could not be
+            read.
     """
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
-        """Record the failure's ``message`` and, when a status is the failure, that ``status``."""
-        super().__init__(message)
+    status: int | None = None
+
+    def __init__(self, *args: object, status: int | None = None) -> None:
+        """Take the arguments of ``Exception`` and, when a status is the failure, that ``status``."""
+        super().__init__(*args)
         self.status = status

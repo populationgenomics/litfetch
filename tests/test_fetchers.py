@@ -1194,8 +1194,9 @@ async def test_lookup_source_raises_on_a_redirect_rather_than_follow_it(
 
     factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))  # noqa: E731
     async with sessions.Session(client_factory=factory, contact=_EMAIL) as s:
-        with pytest.raises(fetchers.ListingError):
+        with pytest.raises(fetchers.ListingError) as raised:
             await s.list_files(ids.ArticleIds(doi=_DOI), sources=(source_type(),), credentials=_SPRINGER_META_CREDS)
+    assert raised.value.status == 301
 
 
 @pytest.mark.parametrize(
@@ -1485,6 +1486,29 @@ class _FailingSupplementarySource(_OneFileSource):
     ) -> tuple[artifacts.File, ...]:
         del article_ids, credentials, http
         raise fetchers.ListingError('the supplementary listing failed')
+
+
+class _BareFailingSource(_OneFileSource):
+    """A third-party file source that raises ``ListingError`` with no message, as ``Exception`` allows."""
+
+    name = 'bare_failing'
+
+    async def list_files(
+        self,
+        article_ids: ids.ArticleIds,
+        *,
+        credentials: Mapping[str, object] | None = None,
+        http: _http.Http,
+    ) -> tuple[artifacts.File, ...]:
+        del article_ids, credentials, http
+        raise fetchers.ListingError
+
+
+async def test_list_files_names_a_source_that_raises_a_listing_error_with_no_message() -> None:
+    with pytest.raises(fetchers.ListingError) as raised:
+        await sessions.list_files(ids.ArticleIds(doi=_DOI), sources=(_BareFailingSource(),))
+    assert raised.value.source == 'bare_failing'
+    assert raised.value.status is None
 
 
 async def test_body_listing_does_not_ask_a_supplementary_only_source() -> None:

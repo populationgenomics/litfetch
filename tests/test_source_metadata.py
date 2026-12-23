@@ -500,6 +500,7 @@ async def test_resolve_access_raises_on_a_200_that_is_not_json() -> None:
         with pytest.raises(litfetch.AccessLookupError) as raised:
             await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL)
     assert isinstance(raised.value.__cause__, ValueError)
+    assert raised.value.status is None
 
 
 @pytest.mark.parametrize(
@@ -513,8 +514,9 @@ async def test_resolve_access_raises_on_a_200_that_is_not_json() -> None:
 )
 async def test_resolve_access_raises_on_a_record_of_another_shape(record: dict[str, object] | list[str]) -> None:
     async with conftest.answering_session(httpx2.Response(200, json=record)) as s:
-        with pytest.raises(litfetch.AccessLookupError):
+        with pytest.raises(litfetch.AccessLookupError) as raised:
             await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL)
+    assert raised.value.status is None
 
 
 async def test_one_shot_resolve_access_raises_when_the_lookup_fails(patch_transport: conftest.InstallTransport) -> None:
@@ -530,7 +532,10 @@ async def test_one_shot_resolve_access_raises_when_the_lookup_fails(patch_transp
         pytest.param(ids.ArticleIds(pmid='1'), id='without-a-doi'),
     ],
 )
-@pytest.mark.parametrize('email', [pytest.param(None, id='no-email'), pytest.param('', id='empty-email')])
+@pytest.mark.parametrize(
+    'email',
+    [pytest.param(None, id='no-email'), pytest.param('', id='empty-email'), pytest.param(' ', id='blank-email')],
+)
 async def test_resolve_access_raises_without_an_email_or_a_contact(
     article_ids: ids.ArticleIds, email: str | None
 ) -> None:

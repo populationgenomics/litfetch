@@ -316,7 +316,8 @@ async def resolve_access(
             (whatever ``article_ids`` holds), or ``article_ids.doi`` is not a
             valid DOI.
     """
-    if not (email or http.contact):
+    email = (email or '').strip() or None
+    if not (email or (http.contact or '').strip()):
         raise ValueError('resolve_access needs an email for Unpaywall: pass email= or set the session contact')
     context = f'Unpaywall record for {article_ids.doi}'
     try:

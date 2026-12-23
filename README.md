@@ -196,14 +196,22 @@ paper — the scope caches within itself, so a duplicate upstream call (e.g.
 Unpaywall for both licence and PDF) is fetched once:
 
 ```python
-from litfetch import ArticleIds, Session
+from litfetch import ArticleIds, Session, UpstreamError
 
+unanswered = {}  # papers an upstream gave no usable answer for: ask again later
 async with Session(contact='you@example.org') as session:
     for doi in dois:
         async with session.scope() as s:
-            files = await s.list_files(ArticleIds(doi=doi))
-            access = await s.resolve_access(ArticleIds(doi=doi))
+            try:
+                files = await s.list_files(ArticleIds(doi=doi))
+                access = await s.resolve_access(ArticleIds(doi=doi))
+            except UpstreamError as e:
+                unanswered[doi] = e
 ```
+
+Both calls raise when an upstream gives no usable answer (`ListingError`,
+`AccessLookupError`), so without the `except` one throttled lookup ends the
+batch.
 
 ## Extending
 

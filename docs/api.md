@@ -593,7 +593,7 @@ raise a subclass of it when called directly.
 `status` is the HTTP status the upstream answered with, when that status is the
 failure, and `None` for a transport failure or a response that could not be
 read. A 429 or a 5xx may clear on a later retry; a 401 or 403 recurs until the
-credential is corrected. Unpaywall's 422 does not say which: it sends one both
+credential is corrected; a 3xx is a redirect the lookup did not follow. Unpaywall's 422 does not say which: it sends one both
 for an email it refuses and for an email over its rate limit.
 
 Not every operation raises on a failed lookup. [`related_ids`](#related_ids)
