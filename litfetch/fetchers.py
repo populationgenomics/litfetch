@@ -43,7 +43,7 @@ import mimetypes
 import re
 import urllib.parse
 from collections.abc import Mapping
-from typing import Protocol
+from typing import Protocol, TypeVar
 
 import defusedxml.ElementTree
 import httpx2
@@ -51,6 +51,8 @@ import httpx2
 from litfetch import _doi, _http, artifacts, crossref, ids, semantic_scholar, unpaywall
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar('_T')
 
 _PMC_S3_BASE = 'https://pmc-oa-opendata.s3.amazonaws.com'
 _EUROPE_PMC_BASE = 'https://www.ebi.ac.uk/europepmc/webservices/rest'
@@ -90,7 +92,7 @@ class ListingError(Exception):
     no file.  A throttled or unavailable upstream may answer a later retry; a
     contact or credential the upstream refuses (Unpaywall's 422, Springer's
     401) fails every listing until the caller corrects it.  The underlying
-    error, if any, is on the ``__cause__`` chain.
+    transport or parse error, if any, is chained as ``__cause__``.
 
     Attributes:
         source: The ``name`` of the source that failed, set by
@@ -100,6 +102,33 @@ class ListingError(Exception):
     """
 
     source: str | None = None
+
+
+def _typed(record: Mapping[str, object], key: str, kind: type[_T], context: str) -> _T | None:
+    """Return ``record[key]`` when it is a ``kind``; ``None`` when it is absent or null.
+
+    Raises:
+        ListingError: If the value is of any other type.
+    """
+    value = record.get(key)
+    if value is None or isinstance(value, kind):
+        return value
+    raise ListingError(f'{context}: {key} is a {type(value).__name__}, not a {kind.__name__}')
+
+
+def _objects(record: Mapping[str, object], key: str, context: str) -> list[dict]:
+    """Return ``record[key]`` as a list of JSON objects; empty when it is absent or null.
+
+    Raises:
+        ListingError: If the value is not a list, or an entry is not an object.
+    """
+    values = _typed(record, key, list, context)
+    if values is None:
+        return []
+    for value in values:
+        if not isinstance(value, dict):
+            raise ListingError(f'{context}: an entry of {key} is a {type(value).__name__}, not an object')
+    return values
 
 
 class Fetcher(Protocol):
@@ -821,17 +850,19 @@ class UnpaywallFileSource:
         """List the best-OA PDF as a BODY File, or nothing when there is none.
 
         Raises:
-            ListingError: If the Unpaywall lookup fails.
+            ListingError: If the Unpaywall lookup fails, or the record is not of
+                the shape Unpaywall documents.
         """
         del credentials  # no key; email identifies the caller
         try:
             record = await unpaywall.fetch_record(article_ids, http=http, email=self._email)
         except _http.RecordLookupError as e:
-            raise ListingError(str(e)) from e
+            raise ListingError(str(e)) from e.__cause__
         if record is None:
             return ()
-        best = record.get('best_oa_location') or {}
-        pdf_url = best.get('url_for_pdf')
+        context = f'Unpaywall record for {article_ids.doi}'
+        best = _typed(record, 'best_oa_location', dict, context)
+        pdf_url = _typed(best, 'url_for_pdf', str, context) if best else None
         if not pdf_url:
             return ()
         return (
@@ -882,17 +913,20 @@ class SemanticScholarFileSource:
         """List S2's open-access PDF as a BODY File, or nothing when there is none.
 
         Raises:
-            ListingError: If the Semantic Scholar lookup fails.
+            ListingError: If the Semantic Scholar lookup fails, or the record is
+                not of the shape S2 documents.
         """
         raw_key = (credentials or {}).get(_S2_CREDENTIAL_KEY)
         api_key = raw_key if isinstance(raw_key, str) and raw_key else None
         try:
             record = await semantic_scholar.fetch_paper(article_ids, http=http, fields='openAccessPdf', api_key=api_key)
         except _http.RecordLookupError as e:
-            raise ListingError(str(e)) from e
+            raise ListingError(str(e)) from e.__cause__
         if record is None:
             return ()
-        pdf_url = (record.get('openAccessPdf') or {}).get('url')
+        context = f'Semantic Scholar record for {semantic_scholar.paper_id(article_ids)}'
+        oa_pdf = _typed(record, 'openAccessPdf', dict, context)
+        pdf_url = _typed(oa_pdf, 'url', str, context) if oa_pdf else None
         if not pdf_url:
             return ()
         return (
@@ -939,7 +973,8 @@ class CrossrefFileSource:
         """List the text-mining links Crossref advertises, or nothing.
 
         Raises:
-            ListingError: If the Crossref lookup fails.
+            ListingError: If the Crossref lookup fails, or the work is not of
+                the shape Crossref documents.
         """
         del credentials  # the Crossref lookup itself is open
         if not article_ids.doi:
@@ -947,15 +982,16 @@ class CrossrefFileSource:
         try:
             message = await crossref.fetch_work(article_ids.doi, http=http)
         except _http.RecordLookupError as e:
-            raise ListingError(str(e)) from e
+            raise ListingError(str(e)) from e.__cause__
         if message is None:
             return ()
+        context = f'Crossref work {article_ids.doi}'
         files = []
-        for link in message.get('link', []) or []:
-            url = link.get('URL')
+        for link in _objects(message, 'link', context):
+            url = _typed(link, 'URL', str, context)
             if link.get('intended-application') != 'text-mining' or not url:
                 continue
-            content_type = link.get('content-type')
+            content_type = _typed(link, 'content-type', str, context)
             files.append(
                 artifacts.File(
                     kind=artifacts.FileKind.BODY,
@@ -987,24 +1023,28 @@ async def _springer_meta_pdf(http: _http.Http, doi: str, api_key: str) -> tuple[
     PDF url.
 
     Raises:
-        _http.RecordLookupError: If the lookup fails: a transport error, a
-            status other than 200 (the endpoint is a query, so a 404 is not "no
-            match"), or a body whose ``records`` is not a list.
+        ListingError: If the lookup fails -- a transport error, or a status other
+            than 200 (the endpoint is a query, so a 404 is not "no match") -- or
+            the body is not of the shape the Meta API documents.
     """
     context = f'Springer Meta lookup for {doi}'
-    data = await _http.get_json_object(
-        http, _SPRINGER_META_BASE, params={'q': f'doi:{doi}', 'api_key': api_key}, context=context
-    )
-    records = data.get('records', [])
-    if not isinstance(records, list):
-        raise _http.RecordLookupError(f'{context}: records is a {type(records).__name__}, not a list')
+    try:
+        data = await _http.get_json_object(
+            http, _SPRINGER_META_BASE, params={'q': f'doi:{doi}', 'api_key': api_key}, context=context
+        )
+    except _http.RecordLookupError as e:
+        raise ListingError(str(e)) from e.__cause__
+    records = _objects(data, 'records', context)
     if not records:
         return None
     record = records[0]
-    pdf_url = next(
-        (u.get('value') for u in (record.get('url') or []) if u.get('format') == 'pdf' and u.get('value')), None
-    )
-    if not pdf_url:
+    pdf_url = None
+    for entry in _objects(record, 'url', context):
+        value = _typed(entry, 'value', str, context)
+        if entry.get('format') == 'pdf' and value:
+            pdf_url = value
+            break
+    if pdf_url is None:
         return None
     return pdf_url, record.get('openaccess') == 'true'
 
@@ -1034,16 +1074,14 @@ class SpringerFileSource:
         """List the Springer PDF, marking it entitled when the article is not OA.
 
         Raises:
-            ListingError: If the Springer Meta lookup fails.
+            ListingError: If the Springer Meta lookup fails, or its body is not
+                of the shape the Meta API documents.
         """
         raw_key = (credentials or {}).get(_SPRINGER_META_CREDENTIAL_KEY)
         api_key = raw_key if isinstance(raw_key, str) and raw_key else None
         if api_key is None or article_ids.doi is None:
             return ()
-        try:
-            found = await _springer_meta_pdf(http, article_ids.doi, api_key)
-        except _http.RecordLookupError as e:
-            raise ListingError(str(e)) from e
+        found = await _springer_meta_pdf(http, article_ids.doi, api_key)
         if found is None:
             return ()
         pdf_url, is_open_access = found
@@ -1101,7 +1139,8 @@ def default_file_sources() -> tuple[FileSource, ...]:
     material); Unpaywall and Semantic Scholar (a best-OA PDF for the non-PMC long
     tail); Crossref TDM links; and Springer (an openURL PDF via the Meta API,
     marked :data:`~litfetch.artifacts.INSTITUTIONAL` when the article is not OA).
-    A source with no usable identifier or credential is simply a no-op.
+    A source with no usable identifier, contact or credential makes no request
+    and lists nothing.
     """
     return (
         PmcOaFetcher(),

@@ -141,7 +141,8 @@ async def list_files(         # also Session.list_files(self, ...)
 ```
 
 Enumerate the file-set across **all** `sources` (a union, not first-wins).
-`kind` optionally filters to `BODY` or `SUPPLEMENTARY`. `sources` defaults to
+`kind` optionally filters the union to `BODY` or `SUPPLEMENTARY`; every source
+is still asked. `sources` defaults to
 [`default_file_sources()`](#default_file_sources).
 
 Raises `ListingError` when a source cannot complete its listing. Nothing is
@@ -162,30 +163,35 @@ Every bundled source raises it:
   nothing: a 404 from Unpaywall, Semantic Scholar or Crossref, and a 200 with
   no matching record from Springer.
 
-So with the default sources a listing fails while any one upstream is failing.
-A throttled or unavailable upstream may answer a later retry; the keyless
-Semantic Scholar endpoint draws on a rate-limited pool shared by every keyless
-caller, and a `semantic_scholar_api_key` takes a caller out of it. A contact or
-credential the upstream refuses (a 422 from Unpaywall, a 401 from Springer)
-fails every listing until it is corrected.
+So with the default sources a listing fails while any one upstream is failing,
+whatever `kind` is asked for. A throttled or unavailable upstream may answer a
+later retry; the keyless Semantic Scholar endpoint draws on a rate-limited pool
+shared by every keyless caller, and a `semantic_scholar_api_key` takes a caller
+out of it. A contact or credential the upstream refuses (a 422 from Unpaywall, a
+401 from Springer) fails every listing until it is corrected.
 
-`ListingError.source` is the `name` of the source that failed, and the
-underlying error, when there is one, is on the `__cause__` chain. To record a
-file-set without the failed source, list again without it; inside a
+`ListingError.source` is the `name` of the source that failed (`None` when a
+source's own `list_files` is called directly), and the underlying transport or
+parse error, when there is one, is chained as `__cause__`. To record a file-set
+without the sources that fail, list again without each; inside a
 [`scope`](#sessionscope) the sources that answered are served from the cache:
 
 ```python
-try:
-    files = await session.list_files(ids)
-except ListingError as e:
-    remaining = [src for src in default_file_sources() if src.name != e.source]
-    files = await session.list_files(ids, sources=remaining)  # lacks e.source's files
+sources = list(default_file_sources())
+lacking = []  # names of the sources the recorded file-set is missing
+while True:
+    try:
+        files = await session.list_files(ids, sources=sources)
+        break
+    except ListingError as e:
+        lacking.append(e.source)
+        sources = [src for src in sources if src.name != e.source]
 ```
 
-An empty tuple means every source asked completed its listing and none listed a
-file. A source is not asked when it lacks what it needs to make the request: an
-identifier in `article_ids` (no `pmcid` for `PmcOaFetcher`), a contact for
-`UnpaywallFileSource`, a `springer_meta_api_key` for `SpringerFileSource`.
+An empty tuple means every source completed its listing and none listed a file.
+A source makes no request and lists nothing when it lacks what the request
+needs: an identifier in `article_ids` (no `pmcid` for `PmcOaFetcher`), a contact
+for `UnpaywallFileSource`, a `springer_meta_api_key` for `SpringerFileSource`.
 
 ### `fetch_file`
 
@@ -263,8 +269,9 @@ def default_file_sources() -> tuple[FileSource, ...]
 ```
 
 The sources `list_files`/`fetch_file` query by default: `PmcOaFetcher`,
-`UnpaywallFileSource`, `SemanticScholarFileSource`, and `CrossrefFileSource`. A
-source with no usable identifier is a no-op.
+`UnpaywallFileSource`, `SemanticScholarFileSource`, `CrossrefFileSource` and
+`SpringerFileSource`. A source with no usable identifier, contact or credential
+makes no request and lists nothing.
 
 ## Resolvers
 
@@ -461,7 +468,8 @@ async def related_ids(        # also Session.related_ids(self, ...)
 Find preprint/published counterparts, keyed on the DOI: follows bioRxiv/medRxiv
 preprints to their published version (details API) and consults Crossref
 relations bidirectionally. Each hit is a single-DOI `ArticleIds` tagged with its
-`RelationType`. Empty when there is no DOI or nothing links.
+`RelationType`. Empty when there is no DOI or nothing links; a lookup that fails
+contributes nothing.
 
 ### `Related`
 

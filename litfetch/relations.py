@@ -56,7 +56,8 @@ async def related_ids(article_ids: ids.ArticleIds, *, http: _http.Http) -> tuple
 
     Returns each related work as a single-DOI :class:`~litfetch.ids.ArticleIds`
     tagged with its :class:`RelationType`; empty when there is no DOI or nothing
-    links.  A preprint DOI is followed to its published version via the bioRxiv
+    links, and a lookup that fails (logged) contributes nothing.  A preprint DOI
+    is followed to its published version via the bioRxiv
     details API; Crossref relations are consulted in either direction.
     """
     doi = article_ids.doi

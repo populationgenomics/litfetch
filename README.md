@@ -153,8 +153,8 @@ for file in files:
 
 A listing that any source cannot complete raises `ListingError`, whose
 `source` names the source that failed: a failed lookup is never reported as no
-files. An empty tuple means every source asked answered and none listed a file
-(see [`list_files`](docs/api.md#list_files)).
+files. An empty tuple means every source completed its listing and none listed a
+file (see [`list_files`](docs/api.md#list_files)).
 
 ### Access terms
 

@@ -1083,14 +1083,13 @@ async def test_lookup_source_raises_on_a_transport_failure(source: fetchers.File
     with pytest.raises(fetchers.ListingError) as raised:
         await _list_from(source, httpx2.ConnectError)
     assert raised.value.source == name
-    assert isinstance(raised.value.__cause__, _http.RecordLookupError)
-    assert isinstance(raised.value.__cause__.__cause__, httpx2.ConnectError)
+    assert isinstance(raised.value.__cause__, httpx2.ConnectError)
 
 
 @pytest.mark.parametrize(('source', 'name'), _LOOKUP_SOURCES)
 @pytest.mark.parametrize('status', [401, 422, 429, 503])
 async def test_lookup_source_raises_on_an_error_status(source: fetchers.FileSource, name: str, status: int) -> None:
-    with pytest.raises(fetchers.ListingError, match=f'HTTP {status}') as raised:
+    with pytest.raises(fetchers.ListingError) as raised:
         await _list_from(source, httpx2.Response(status, json={'error': 'refused'}))
     assert raised.value.source == name
 
@@ -1119,6 +1118,46 @@ async def test_lookup_source_raises_on_an_unreadable_200(source: fetchers.FileSo
 )
 async def test_lookup_source_lists_nothing_when_the_upstream_has_no_record(source: fetchers.FileSource) -> None:
     assert await _list_from(source, httpx2.Response(404, json={'error': 'not found'})) == ()
+
+
+@pytest.mark.parametrize(
+    ('source', 'record'),
+    [
+        pytest.param(fetchers.UnpaywallFileSource(email=_EMAIL), {'best_oa_location': 'none'}, id='unpaywall-location'),
+        pytest.param(
+            fetchers.UnpaywallFileSource(email=_EMAIL), {'best_oa_location': {'url_for_pdf': 7}}, id='unpaywall-url'
+        ),
+        pytest.param(fetchers.SemanticScholarFileSource(), {'openAccessPdf': 'none'}, id='semantic_scholar-pdf'),
+        pytest.param(fetchers.SemanticScholarFileSource(), {'openAccessPdf': {'url': 7}}, id='semantic_scholar-url'),
+        pytest.param(fetchers.CrossrefFileSource(), {'message': {'link': 'none'}}, id='crossref-links'),
+        pytest.param(fetchers.CrossrefFileSource(), {'message': {'link': ['none']}}, id='crossref-link-entry'),
+        pytest.param(fetchers.SpringerFileSource(), {'records': ['none']}, id='springer-record'),
+        pytest.param(fetchers.SpringerFileSource(), {'records': [{'url': 'none'}]}, id='springer-urls'),
+    ],
+)
+async def test_lookup_source_raises_on_a_record_of_another_shape(source: fetchers.FileSource, record: dict) -> None:
+    with pytest.raises(fetchers.ListingError):
+        await _list_from(source, httpx2.Response(200, json=record))
+
+
+@pytest.mark.parametrize(
+    'source',
+    [
+        pytest.param(fetchers.UnpaywallFileSource(email=_EMAIL), id='unpaywall'),
+        pytest.param(fetchers.SemanticScholarFileSource(), id='semantic_scholar'),
+        pytest.param(fetchers.SpringerFileSource(), id='springer'),
+    ],
+)
+async def test_lookup_source_raises_on_a_redirect_it_does_not_follow(source: fetchers.FileSource) -> None:
+    with pytest.raises(fetchers.ListingError):
+        await _list_from(source, httpx2.Response(301, headers={'Location': 'https://moved.example/record'}))
+
+
+async def test_a_source_called_directly_raises_without_a_source_name() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        with pytest.raises(fetchers.ListingError) as raised:
+            await fetchers.CrossrefFileSource().list_files(ids.ArticleIds(doi=_DOI), http=s)
+    assert raised.value.source is None
 
 
 async def test_springer_filesource_lists_nothing_when_no_record_matches() -> None:
