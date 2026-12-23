@@ -11,7 +11,7 @@ rate-limited -- and selects the keyed vs unkeyed pace.
 
 from __future__ import annotations
 
-from litfetch import _doi, _http, ids
+from litfetch import _doi, _http, _records, ids
 
 _PAPER_BASE = 'https://api.semanticscholar.org/graph/v1/paper'
 
@@ -47,7 +47,7 @@ async def fetch_paper(
         key on or S2 has no paper under that id (a 404).
 
     Raises:
-        _http.RecordLookupError: If the lookup fails: a transport error, any
+        _records.RecordLookupError: If the lookup fails: a transport error, any
             other status (a 429 from the rate-limited public pool included), or
             an unreadable body.
     """
@@ -56,7 +56,7 @@ async def fetch_paper(
         return None
     headers = {'x-api-key': api_key} if api_key else None
     rate = _http.Rate.S2_KEYED if api_key else _http.Rate.S2_UNKEYED
-    return await _http.get_record(
+    return await _records.get_record(
         http,
         f'{_PAPER_BASE}/{pid}',
         params={'fields': fields},

@@ -82,3 +82,9 @@ async def test_related_ids_noop_without_doi() -> None:
 async def test_related_ids_empty_when_the_crossref_lookup_fails() -> None:
     async with conftest.answering_session(httpx2.Response(503)) as s:
         assert await s.related_ids(ids.ArticleIds(doi=_PUB)) == ()
+
+
+async def test_related_ids_empty_when_the_crossref_work_is_of_another_shape() -> None:
+    answer = httpx2.Response(200, json={'message': {'relation': {'has-preprint': ['none']}}})
+    async with conftest.answering_session(answer) as s:
+        assert await s.related_ids(ids.ArticleIds(doi=_PUB)) == ()

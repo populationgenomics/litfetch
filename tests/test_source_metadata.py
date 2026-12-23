@@ -348,3 +348,9 @@ async def test_resolve_access_empty_when_the_lookup_fails(
 ) -> None:
     async with conftest.answering_session(answer) as s:
         assert await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL) == artifacts.SourceMetadata()
+
+
+async def test_resolve_access_empty_when_the_record_is_of_another_shape() -> None:
+    answer = httpx2.Response(200, json={'oa_status': 'gold', 'best_oa_location': ['none']})
+    async with conftest.answering_session(answer) as s:
+        assert await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL) == artifacts.SourceMetadata()

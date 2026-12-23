@@ -10,7 +10,7 @@ duplicate GET is served from cache rather than hitting Unpaywall twice.
 
 from __future__ import annotations
 
-from litfetch import _doi, _http, ids
+from litfetch import _doi, _http, _records, ids
 
 _UNPAYWALL_BASE = 'https://api.unpaywall.org/v2'
 
@@ -35,7 +35,7 @@ async def fetch_record(
         Unpaywall has no record for the DOI (a 404).
 
     Raises:
-        _http.RecordLookupError: If the lookup fails: a transport error, any
+        _records.RecordLookupError: If the lookup fails: a transport error, any
             other status (Unpaywall answers a missing or refused email, and an
             email over its rate limit, with a 422), or an unreadable body.
     """
@@ -43,4 +43,6 @@ async def fetch_record(
     if not article_ids.doi or not email:
         return None
     url = f'{_UNPAYWALL_BASE}/{_doi.encode_doi_path(article_ids.doi)}'
-    return await _http.get_record(http, url, params={'email': email}, context=f'Unpaywall lookup for {article_ids.doi}')
+    return await _records.get_record(
+        http, url, params={'email': email}, context=f'Unpaywall lookup for {article_ids.doi}'
+    )

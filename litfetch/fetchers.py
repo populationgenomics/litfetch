@@ -37,22 +37,21 @@ for the rare correction case.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import mimetypes
 import re
 import urllib.parse
-from collections.abc import Mapping
-from typing import Protocol, TypeVar
+from collections.abc import Iterator, Mapping
+from typing import Protocol
 
 import defusedxml.ElementTree
 import httpx2
 
-from litfetch import _doi, _http, artifacts, crossref, ids, semantic_scholar, unpaywall
+from litfetch import _doi, _http, _records, artifacts, crossref, ids, semantic_scholar, unpaywall
 
 logger = logging.getLogger(__name__)
-
-_T = TypeVar('_T')
 
 _PMC_S3_BASE = 'https://pmc-oa-opendata.s3.amazonaws.com'
 _EUROPE_PMC_BASE = 'https://www.ebi.ac.uk/europepmc/webservices/rest'
@@ -90,9 +89,9 @@ class ListingError(Exception):
     raises it, keeping the empty listing for a definitive "no files": the
     upstream answered and holds no record of the article, or its record names
     no file.  A throttled or unavailable upstream may answer a later retry; a
-    contact or credential the upstream refuses (Unpaywall's 422, Springer's
-    401) fails every listing until the caller corrects it.  The underlying
-    transport or parse error, if any, is chained as ``__cause__``.
+    contact or credential the upstream refuses fails every listing until the
+    caller corrects it.  The underlying transport or parse error, if any, is
+    chained as ``__cause__``.
 
     Attributes:
         source: The ``name`` of the source that failed, set by
@@ -104,31 +103,13 @@ class ListingError(Exception):
     source: str | None = None
 
 
-def _typed(record: Mapping[str, object], key: str, kind: type[_T], context: str) -> _T | None:
-    """Return ``record[key]`` when it is a ``kind``; ``None`` when it is absent or null.
-
-    Raises:
-        ListingError: If the value is of any other type.
-    """
-    value = record.get(key)
-    if value is None or isinstance(value, kind):
-        return value
-    raise ListingError(f'{context}: {key} is a {type(value).__name__}, not a {kind.__name__}')
-
-
-def _objects(record: Mapping[str, object], key: str, context: str) -> list[dict]:
-    """Return ``record[key]`` as a list of JSON objects; empty when it is absent or null.
-
-    Raises:
-        ListingError: If the value is not a list, or an entry is not an object.
-    """
-    values = _typed(record, key, list, context)
-    if values is None:
-        return []
-    for value in values:
-        if not isinstance(value, dict):
-            raise ListingError(f'{context}: an entry of {key} is a {type(value).__name__}, not an object')
-    return values
+@contextlib.contextmanager
+def _listing() -> Iterator[None]:
+    """Report a failed record lookup inside the block as a :class:`ListingError`."""
+    try:
+        yield
+    except _records.RecordLookupError as e:
+        raise ListingError(str(e)) from e.__cause__
 
 
 class Fetcher(Protocol):
@@ -168,8 +149,8 @@ class FileSource(Protocol):
     :attr:`~litfetch.artifacts.File.source`.
 
     ``kinds`` names every :class:`~litfetch.artifacts.FileKind` the source can
-    list.  A listing asked for one kind skips a source that cannot list it, so
-    that source's failure does not fail the listing.
+    list.  :meth:`~litfetch.sessions.Session.list_files` skips a source that
+    cannot list the kind asked for, so its failure does not fail that listing.
     """
 
     name: str
@@ -280,17 +261,17 @@ async def crossref_elsevier_xml_link(http: _http.Http, doi: str) -> str | None:
     ``None`` for non-Elsevier DOIs, and when the Crossref lookup fails (logged),
     so the body ladder moves on.
     """
+    context = f'Crossref work {doi}'
     try:
         message = await crossref.fetch_work(doi, http=http)
-    except _http.RecordLookupError:
+        for link in _records.objects(message, 'link', context) if message else []:
+            if _records.field(link, 'content-type', str, context) != 'text/xml':
+                continue
+            url = _records.field(link, 'URL', str, context)
+            if url and urllib.parse.urlparse(url).netloc.endswith(_ELSEVIER_HOST):
+                return url
+    except _records.RecordLookupError:
         logger.warning('Crossref lookup failed for %s', doi, exc_info=True)
-        return None
-    if message is None:
-        return None
-    for link in message.get('link', []) or []:
-        url = link.get('URL', '')
-        if link.get('content-type') == 'text/xml' and urllib.parse.urlparse(url).netloc.endswith(_ELSEVIER_HOST):
-            return url
     return None
 
 
@@ -861,15 +842,11 @@ class UnpaywallFileSource:
                 the shape Unpaywall documents.
         """
         del credentials  # no key; email identifies the caller
-        try:
-            record = await unpaywall.fetch_record(article_ids, http=http, email=self._email)
-        except _http.RecordLookupError as e:
-            raise ListingError(str(e)) from e.__cause__
-        if record is None:
-            return ()
         context = f'Unpaywall record for {article_ids.doi}'
-        best = _typed(record, 'best_oa_location', dict, context)
-        pdf_url = _typed(best, 'url_for_pdf', str, context) if best else None
+        with _listing():
+            record = await unpaywall.fetch_record(article_ids, http=http, email=self._email)
+            best = _records.field(record, 'best_oa_location', dict, context) if record else None
+            pdf_url = _records.field(best, 'url_for_pdf', str, context) if best else None
         if not pdf_url:
             return ()
         return (
@@ -926,15 +903,11 @@ class SemanticScholarFileSource:
         """
         raw_key = (credentials or {}).get(_S2_CREDENTIAL_KEY)
         api_key = raw_key if isinstance(raw_key, str) and raw_key else None
-        try:
-            record = await semantic_scholar.fetch_paper(article_ids, http=http, fields='openAccessPdf', api_key=api_key)
-        except _http.RecordLookupError as e:
-            raise ListingError(str(e)) from e.__cause__
-        if record is None:
-            return ()
         context = f'Semantic Scholar record for {semantic_scholar.paper_id(article_ids)}'
-        oa_pdf = _typed(record, 'openAccessPdf', dict, context)
-        pdf_url = _typed(oa_pdf, 'url', str, context) if oa_pdf else None
+        with _listing():
+            record = await semantic_scholar.fetch_paper(article_ids, http=http, fields='openAccessPdf', api_key=api_key)
+            oa_pdf = _records.field(record, 'openAccessPdf', dict, context) if record else None
+            pdf_url = _records.field(oa_pdf, 'url', str, context) if oa_pdf else None
         if not pdf_url:
             return ()
         return (
@@ -988,27 +961,25 @@ class CrossrefFileSource:
         del credentials  # the Crossref lookup itself is open
         if not article_ids.doi:
             return ()
-        try:
-            message = await crossref.fetch_work(article_ids.doi, http=http)
-        except _http.RecordLookupError as e:
-            raise ListingError(str(e)) from e.__cause__
-        if message is None:
-            return ()
         context = f'Crossref work {article_ids.doi}'
         files = []
-        for link in _objects(message, 'link', context):
-            url = _typed(link, 'URL', str, context)
-            if link.get('intended-application') != 'text-mining' or not url:
-                continue
-            content_type = _typed(link, 'content-type', str, context)
-            files.append(
-                artifacts.File(
-                    kind=artifacts.FileKind.BODY,
-                    source=self.name,
-                    media_type=content_type if content_type and content_type != 'unspecified' else None,
-                    uri=url,
+        with _listing():
+            message = await crossref.fetch_work(article_ids.doi, http=http)
+            for link in _records.objects(message, 'link', context) if message else []:
+                if _records.field(link, 'intended-application', str, context) != 'text-mining':
+                    continue
+                url = _records.field(link, 'URL', str, context)
+                if not url:
+                    continue
+                content_type = _records.field(link, 'content-type', str, context)
+                files.append(
+                    artifacts.File(
+                        kind=artifacts.FileKind.BODY,
+                        source=self.name,
+                        media_type=content_type if content_type and content_type != 'unspecified' else None,
+                        uri=url,
+                    )
                 )
-            )
         return tuple(files)
 
     async def fetch_file(
@@ -1032,30 +1003,26 @@ async def _springer_meta_pdf(http: _http.Http, doi: str, api_key: str) -> tuple[
     PDF url.
 
     Raises:
-        ListingError: If the lookup fails -- a transport error, or a status other
-            than 200 (the endpoint is a query, so a 404 is not "no match") -- or
-            the body is not of the shape the Meta API documents.
+        _records.RecordLookupError: If the lookup fails -- a transport error, or
+            a status other than 200 (the endpoint is a query, so a 404 is not "no
+            match") -- or the body is not of the shape the Meta API documents.
     """
     context = f'Springer Meta lookup for {doi}'
-    try:
-        data = await _http.get_json_object(
-            http, _SPRINGER_META_BASE, params={'q': f'doi:{doi}', 'api_key': api_key}, context=context
-        )
-    except _http.RecordLookupError as e:
-        raise ListingError(str(e)) from e.__cause__
-    records = _objects(data, 'records', context)
+    data = await _records.get_json_object(
+        http, _SPRINGER_META_BASE, params={'q': f'doi:{doi}', 'api_key': api_key}, context=context
+    )
+    records = _records.objects(data, 'records', context)
     if not records:
         return None
     record = records[0]
-    pdf_url = None
-    for entry in _objects(record, 'url', context):
-        value = _typed(entry, 'value', str, context)
-        if entry.get('format') == 'pdf' and value:
-            pdf_url = value
-            break
-    if pdf_url is None:
-        return None
-    return pdf_url, record.get('openaccess') == 'true'
+    is_open_access = _records.field(record, 'openaccess', str, context) == 'true'
+    for entry in _records.objects(record, 'url', context):
+        if _records.field(entry, 'format', str, context) != 'pdf':
+            continue
+        pdf_url = _records.field(entry, 'value', str, context)
+        if pdf_url:
+            return pdf_url, is_open_access
+    return None
 
 
 class SpringerFileSource:
@@ -1091,7 +1058,8 @@ class SpringerFileSource:
         api_key = raw_key if isinstance(raw_key, str) and raw_key else None
         if api_key is None or article_ids.doi is None:
             return ()
-        found = await _springer_meta_pdf(http, article_ids.doi, api_key)
+        with _listing():
+            found = await _springer_meta_pdf(http, article_ids.doi, api_key)
         if found is None:
             return ()
         pdf_url, is_open_access = found

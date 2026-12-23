@@ -10,7 +10,7 @@ text-mining ``link[]`` renditions.  All go through :func:`fetch_work`; inside a
 
 from __future__ import annotations
 
-from litfetch import _doi, _http
+from litfetch import _doi, _http, _records
 
 _CROSSREF_BASE = 'https://api.crossref.org/works'
 
@@ -30,23 +30,23 @@ async def fetch_work(doi: str, *, http: _http.Http, mailto: str | None = None) -
         under the DOI (a 404).
 
     Raises:
-        _http.RecordLookupError: If the lookup fails: a transport error, any
+        _records.RecordLookupError: If the lookup fails: a transport error, any
             other status, or a body that is not a JSON object holding a
             ``message`` object.
     """
     mailto = mailto or http.contact
     params = {'mailto': mailto} if mailto else {}
     context = f'Crossref lookup for {doi}'
-    envelope = await _http.get_record(
+    envelope = await _records.get_record(
         http,
         f'{_CROSSREF_BASE}/{_doi.encode_doi_path(doi)}',
         params=params,
-        follow_redirects=True,  # an aliased DOI answers 301 to its primary record
+        follow_under=f'{_CROSSREF_BASE}/',  # an aliased DOI answers 301 to its primary record
         context=context,
     )
     if envelope is None:
         return None
     message = envelope.get('message')
     if not isinstance(message, dict):
-        raise _http.RecordLookupError(f'{context}: response has no message object')
+        raise _records.RecordLookupError(f'{context}: response has no message object')
     return message

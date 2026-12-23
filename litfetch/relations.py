@@ -22,7 +22,7 @@ from typing import NamedTuple
 
 import httpx2
 
-from litfetch import _doi, _http, crossref, ids
+from litfetch import _doi, _http, _records, crossref, ids
 
 logger = logging.getLogger(__name__)
 
@@ -106,17 +106,19 @@ async def _crossref_relations(http: _http.Http, doi: str) -> list[tuple[Relation
 
     Empty when Crossref has no such work, and when the lookup fails (logged).
     """
+    context = f'Crossref work {doi}'
+    out: list[tuple[RelationType, str]] = []
     try:
         message = await crossref.fetch_work(doi, http=http)
-    except _http.RecordLookupError:
+        relation = _records.field(message, 'relation', dict, context) if message else None
+        if not relation:
+            return []
+        for key, kind in (('has-preprint', RelationType.PREPRINT), ('is-preprint-of', RelationType.PUBLISHED)):
+            for entry in _records.objects(relation, key, context):
+                linked = _records.field(entry, 'id', str, context)
+                if linked and _records.field(entry, 'id-type', str, context) == 'doi':
+                    out.append((kind, linked))
+    except _records.RecordLookupError:
         logger.warning('Crossref lookup failed for %s', doi, exc_info=True)
         return []
-    if message is None:
-        return []
-    relation = message.get('relation', {})
-    out: list[tuple[RelationType, str]] = []
-    for key, kind in (('has-preprint', RelationType.PREPRINT), ('is-preprint-of', RelationType.PUBLISHED)):
-        for entry in relation.get(key, []) or []:
-            if entry.get('id') and entry.get('id-type') == 'doi':
-                out.append((kind, entry['id']))
     return out

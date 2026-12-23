@@ -142,7 +142,8 @@ async def list_files(         # also Session.list_files(self, ...)
 
 Enumerate the file-set across **all** `sources` (a union, not first-wins).
 `kind` optionally keeps only `BODY` or only `SUPPLEMENTARY` files; a source
-whose `kinds` excludes it is not asked. `sources` defaults to
+whose `kinds` excludes it is not asked, so `kind=FileKind.SUPPLEMENTARY` asks
+`PmcOaFetcher` alone of the default sources. `sources` defaults to
 [`default_file_sources()`](#default_file_sources).
 
 Raises `ListingError` when a source cannot complete its listing. Nothing is
@@ -163,13 +164,15 @@ Every bundled source raises it:
   nothing: a 404 from Unpaywall, Semantic Scholar or Crossref, and a 200 with
   no matching record from Springer.
 
-So a listing fails while any one source it asks is failing. With the default
-sources that is all five, unless `kind=FileKind.SUPPLEMENTARY`, which asks
-`PmcOaFetcher` alone: the other four list body renditions only. A throttled or unavailable upstream may answer a
-later retry; the keyless Semantic Scholar endpoint draws on a rate-limited pool
-shared by every keyless caller, and a `semantic_scholar_api_key` takes a caller
-out of it. A contact or credential the upstream refuses (a 422 from Unpaywall, a
-401 from Springer) fails every listing until it is corrected.
+So a listing fails while any one source that makes a request is failing. A
+throttled or unavailable upstream may answer a later retry; the keyless Semantic
+Scholar endpoint draws on a rate-limited pool shared by every keyless caller,
+and a `semantic_scholar_api_key` takes a caller out of it. A contact or
+credential the upstream refuses fails every listing until it is corrected:
+Springer answers a bad key with a 401, Unpaywall a missing or placeholder email
+with a 422, which it also sends to an email over its rate limit. Inside a
+[`scope`](#sessionscope) a 4xx other than 429 is cached, so that answer stands
+until the scope ends.
 
 `ListingError.source` is the `name` of the source that failed (`None` when a
 source's own `list_files` is called directly), and the underlying transport or
@@ -190,10 +193,10 @@ while True:
 ```
 
 An empty tuple means every source asked completed its listing and none listed a
-file.
-A source makes no request and lists nothing when it lacks what the request
-needs: an identifier in `article_ids` (no `pmcid` for `PmcOaFetcher`), a contact
-for `UnpaywallFileSource`, a `springer_meta_api_key` for `SpringerFileSource`.
+file of the `kind` asked for. A source makes no request and lists nothing when
+it lacks what the request needs: an identifier in `article_ids` (no `pmcid` for
+`PmcOaFetcher`), a contact for `UnpaywallFileSource`, a `springer_meta_api_key`
+for `SpringerFileSource`.
 
 ### `fetch_file`
 
@@ -236,9 +239,9 @@ class FileSource(Protocol):
 A `list_files` that cannot complete its listing raises `ListingError` rather
 than return the files gathered before the failure, or none; an empty tuple
 states that the article has no file at that source. `kinds` names every
-`FileKind` the source can list: a listing asked for one `kind` skips a source
-that cannot list it, and `Session.list_files` raises `ValueError` for a file of
-a kind its source does not declare.
+`FileKind` the source can list and is required: `Session.list_files` raises
+`TypeError` for a source whose `kinds` is not a frozenset of `FileKind`, and
+`ValueError` for a listed file of a kind its source does not declare.
 
 ### Bundled file sources
 
@@ -246,7 +249,7 @@ a kind its source does not declare.
 | --- | --- | --- | --- |
 | `PmcOaFetcher()` | `pmc_oa_s3` | `pmcid` | JATS/PDF body renditions + supplementary material |
 | `UnpaywallFileSource(*, email=None)` | `unpaywall` | `doi` + a contact | the best-OA-location PDF as a `BODY` `application/pdf` `File` |
-| `SemanticScholarFileSource()` | `semantic_scholar` | any id | the `openAccessPdf` URL as a `BODY` `application/pdf` `File` |
+| `SemanticScholarFileSource()` | `semantic_scholar` | `doi`, `pmid` or `pmcid` | the `openAccessPdf` URL as a `BODY` `application/pdf` `File` |
 | `CrossrefFileSource()` | `crossref_tdm` | `doi` | text-mining `link[]` (PDF + XML) as `BODY` renditions, `media_type` from `content-type` |
 | `SpringerFileSource()` | `springer` | `doi` + `springer_meta_api_key` | the Springer openURL PDF as a `BODY` `application/pdf` `File` |
 

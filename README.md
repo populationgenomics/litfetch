@@ -154,8 +154,8 @@ for file in files:
 A listing that any source cannot complete raises `ListingError`, whose
 `source` names the source that failed: a failed lookup is never reported as no
 files. An empty tuple means every source asked completed its listing and none
-listed a file. With `kind` set, only the sources that can list that kind are
-asked (see [`list_files`](docs/api.md#list_files)).
+listed a file of the `kind` asked for (see
+[`list_files`](docs/api.md#list_files)).
 
 ### Access terms
 

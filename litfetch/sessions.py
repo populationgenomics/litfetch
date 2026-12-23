@@ -83,6 +83,14 @@ def _cache_key(
     )
 
 
+def _declared_kinds(source: fetchers_.FileSource) -> frozenset[artifacts.FileKind]:
+    """Return ``source.kinds``, raising ``TypeError`` unless it is a frozenset of ``FileKind``."""
+    kinds = getattr(source, 'kinds', None)
+    if not isinstance(kinds, frozenset) or not all(isinstance(kind, artifacts.FileKind) for kind in kinds):
+        raise TypeError(f'file source {source.name!r} does not declare kinds as a frozenset of FileKind')
+    return kinds
+
+
 class Session:
     """Owns the HTTP client and per-host pacing, and exposes litfetch's operations.
 
@@ -254,20 +262,25 @@ class Session:
                 Its ``source`` is the failed source's ``name``.
             ValueError: If a source lists a file of a kind outside its
                 ``kinds``: a listing for that kind would have skipped it.
+            TypeError: If ``kind`` is not a :class:`~litfetch.artifacts.FileKind`,
+                or a source's ``kinds`` is not a frozenset of them.
         """
+        if kind is not None and not isinstance(kind, artifacts.FileKind):
+            raise TypeError(f'kind is a {type(kind).__name__}, not a FileKind')
         chosen = tuple(sources) if sources is not None else fetchers_.default_file_sources()
+        declared = [(source, _declared_kinds(source)) for source in chosen]
         found: list[artifacts.File] = []
-        for source in chosen:
-            if kind is not None and kind not in source.kinds:
+        for source, kinds in declared:
+            if kind is not None and kind not in kinds:
                 continue
             try:
                 listed = await source.list_files(article_ids, credentials=credentials, http=self)
             except fetchers_.ListingError as e:
                 e.source = source.name
                 raise
-            undeclared = sorted({file.kind.value for file in listed if file.kind not in source.kinds})
+            undeclared = sorted({file.kind.value for file in listed if file.kind not in kinds})
             if undeclared:
-                raise ValueError(f'source {source.name!r} listed {undeclared} files, outside its declared kinds')
+                raise ValueError(f'file source {source.name!r} listed {undeclared} files, outside its declared kinds')
             found.extend(listed)
         if kind is not None:
             found = [file for file in found if file.kind is kind]
