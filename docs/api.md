@@ -144,14 +144,23 @@ Enumerate the file-set across **all** `sources` (a union, not first-wins).
 `kind` optionally filters to `BODY` or `SUPPLEMENTARY`. `sources` defaults to
 [`default_file_sources()`](#default_file_sources).
 
-Raises `ListingError` when a source cannot complete its listing: a transport
-failure or non-200 status on any page (after the session's retries), or a page
-it cannot read in full. Nothing is returned, not even the other sources' files,
-so a failed or partial listing is never mistaken for a complete one; an empty
-tuple means no files. The error is transient — retry later — and chains the
-underlying `httpx2` or XML error as `__cause__`. Unlike `fetch_body` and
-`fetch_file`, whose `None` lets a ladder move on, a listing has no next rung:
-the caller records what it returns as the file-set.
+Raises `ListingError` when a source reports that it cannot complete its listing.
+Nothing is returned, not even the other sources' files, so a union missing that
+source's files is never mistaken for a complete one. The error is transient —
+retry later — and chains the underlying `httpx2` or XML error, when there is
+one, as `__cause__`. Unlike `fetch_body` and `fetch_file`, whose `None` lets a
+ladder move on, a listing has no next rung: the caller records what it returns
+as the file-set.
+
+Of the bundled sources only `PmcOaFetcher` raises it: on a transport failure or
+non-200 status on any page (after the session's retries), a page it cannot read
+in full, or a continuation token that repeats. `UnpaywallFileSource`,
+`SemanticScholarFileSource`, `CrossrefFileSource` and `SpringerFileSource` each
+make one lookup and report a failed lookup as no files, so their part of the
+union can be missing after a failure. An empty tuple means no source listed a
+file: a source is not asked when `article_ids` lacks the identifier it needs (no
+`pmcid` for `PmcOaFetcher`), and those four also list nothing when their lookup
+fails.
 
 ### `fetch_file`
 
@@ -388,11 +397,14 @@ exactly those bytes). A BITS `<book-part-wrapper>` (a Bookshelf book part) is
 read from the part's own `<book-part-meta>` first, then the book's
 `<book-meta>`, so the part's terms win over the book's. For JATS, `licence` is
 the URL the `<license>` states — its own `xlink:href`, else an
-`<ali:license_ref>` not marked `specific-use="textmining"`, else any
-`<ali:license_ref>`, else an `<ext-link>` target in its paragraphs — and only
-when it states none, its `license-type` word, then its text. Returns an empty
-`SourceMetadata` (all `None`) for a media type that carries no licence (e.g.
-PDF) or when none is found. Synchronous — it parses bytes you already hold.
+`<ali:license_ref>` not marked `specific-use="textmining"` (or `"tdm"`), else any
+`<ali:license_ref>`, else the http(s) target of its `<ext-link>`s when they all
+name one — and only when it states none, its `license-type` word, then its
+text. A JATS, BITS or Elsevier document that parses and states no licence
+returns `licence` and `access` `None` with `basis='artifact'`. An empty
+`SourceMetadata` (all `None`) means the bytes were not read: a media type that
+carries no licence (e.g. PDF), or a body that does not parse. Synchronous — it
+parses bytes you already hold.
 
 ### `resolve_access`
 
@@ -483,7 +495,7 @@ class FileKind(enum.Enum):
 ```python
 @dataclasses.dataclass(frozen=True)
 class SourceMetadata:
-    licence: str | None = None   # raw: a CC URL, JATS license-type, or licence text
+    licence: str | None = None   # raw: the stated URL, else license-type or text
     access: str | None = None    # raw: e.g. 'open-access', an Unpaywall oa_status
     basis: str | None = None     # 'artifact' (from bytes) or 'unpaywall' (asserted)
 ```

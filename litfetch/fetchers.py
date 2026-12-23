@@ -84,9 +84,12 @@ class ListingError(Exception):
 
     The source never gave a complete answer -- a transport failure, a non-200
     status (after the session's retries), or a response it cannot read in
-    full -- so nothing is known about which files exist.  Distinct from an
-    empty listing, which is a definitive "no files".  Retrying later may
-    succeed; the underlying error, if any, is chained as ``__cause__``.
+    full -- so nothing is known about which files exist.  A source that raises
+    it keeps the empty listing for a definitive "no files":
+    :class:`PmcOaFetcher` does; the bundled sources that make one lookup
+    (Unpaywall, Semantic Scholar, Crossref, Springer) report a failed lookup as
+    an empty listing.  Retrying later may succeed; the underlying error, if
+    any, is chained as ``__cause__``.
     """
 
 
@@ -343,7 +346,8 @@ class PmcOaFetcher:
 
         Stem renditions (``PMC{id}.{v}.xml`` / ``.pdf`` / ...) are ``BODY``;
         everything else under the prefix is ``SUPPLEMENTARY``.  One listing
-        serves both axes.  An empty tuple means the bucket holds nothing under
+        serves both axes.  An empty tuple means ``article_ids`` has no
+        ``pmcid`` (the bucket is not asked) or the bucket holds nothing under
         the prefix.
 
         Raises:
@@ -388,10 +392,12 @@ class PmcOaFetcher:
         """List ``(key, size)`` under ``prefix`` via S3 ListObjectsV2, paging fully.
 
         Raises:
-            ListingError: If any page fails or cannot be read in full.
+            ListingError: If any page fails or cannot be read in full, or the
+                continuation tokens repeat.
         """
         keys: list[tuple[str, int | None]] = []
         token: str | None = None
+        seen_tokens: set[str] = set()
         page = 1
         while True:
             params = {'list-type': '2', 'prefix': prefix}
@@ -408,6 +414,9 @@ class PmcOaFetcher:
             keys.extend(page_keys)
             if token is None:
                 return keys
+            if token in seen_tokens:
+                raise ListingError(f'{context}: the continuation token repeats an earlier one')
+            seen_tokens.add(token)
             page += 1
 
 
@@ -418,8 +427,9 @@ def _parse_s3_page(content: bytes, *, context: str) -> tuple[list[tuple[str, int
 
     Raises:
         ListingError: If the page is not a well-formed ``ListBucketResult``, an
-            entry has no key, ``IsTruncated`` is neither ``true`` nor ``false``,
-            or a truncated page carries no continuation token.
+            entry has no key or a size that is not an integer, ``IsTruncated``
+            is neither ``true`` nor ``false``, or a truncated page carries no
+            continuation token.
     """
     try:
         root = defusedxml.ElementTree.fromstring(content)
@@ -432,8 +442,7 @@ def _parse_s3_page(content: bytes, *, context: str) -> tuple[list[tuple[str, int
         key = contents.findtext(f'{_S3_NS}Key')
         if not key:
             raise ListingError(f'{context}: an entry has no Key')
-        size_text = contents.findtext(f'{_S3_NS}Size')
-        keys.append((key, int(size_text) if size_text else None))
+        keys.append((key, _s3_size(contents.findtext(f'{_S3_NS}Size'), context=context)))
     truncated = root.findtext(f'{_S3_NS}IsTruncated')
     if truncated == 'false':
         return keys, None
@@ -443,6 +452,20 @@ def _parse_s3_page(content: bytes, *, context: str) -> tuple[list[tuple[str, int
     if not token:
         raise ListingError(f'{context}: truncated, but no NextContinuationToken')
     return keys, token
+
+
+def _s3_size(size_text: str | None, *, context: str) -> int | None:
+    """Return an entry's ``<Size>`` text as bytes; ``None`` when the entry states none (absent or blank).
+
+    Raises:
+        ListingError: If the text is not an integer.
+    """
+    if size_text is None or not size_text.strip():
+        return None
+    try:
+        return int(size_text)
+    except ValueError as e:
+        raise ListingError(f'{context}: an entry has Size {size_text!r}, not an integer') from e
 
 
 def _root_localname(content: bytes) -> str | None:

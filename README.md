@@ -151,8 +151,11 @@ for file in files:
     blob = await fetch_file(file)
 ```
 
-A listing that fails or is cut short raises `ListingError` (retry later); an
-empty tuple means the article has no such files.
+A PMC OA listing that fails or is cut short raises `ListingError` (retry
+later). The other bundled sources report a failed lookup as no files, and a
+source lists nothing for an article without the identifier it needs, so an
+empty tuple means no file was listed (see
+[`list_files`](docs/api.md#list_files)).
 
 ### Access terms
 

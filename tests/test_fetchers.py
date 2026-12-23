@@ -670,9 +670,11 @@ async def test_list_files_unfiltered_returns_both_kinds(patch_transport: conftes
     assert kinds['data.csv'] is artifacts.FileKind.SUPPLEMENTARY
 
 
-def _s3_page(keys: Sequence[str], *, truncated: str = 'false', continuation: str | None = None) -> httpx2.Response:
-    """A ListObjectsV2 page holding ``keys``, as the PMC OA bucket answers it."""
-    contents = ''.join(f'<Contents><Key>{key}</Key><Size>7</Size></Contents>' for key in keys)
+def _s3_page(
+    keys: Sequence[str], *, truncated: str = 'false', continuation: str | None = None, size: str = '7'
+) -> httpx2.Response:
+    """A ListObjectsV2 page holding ``keys``, each of ``size``, as the PMC OA bucket answers it."""
+    contents = ''.join(f'<Contents><Key>{key}</Key><Size>{size}</Size></Contents>' for key in keys)
     token = f'<NextContinuationToken>{continuation}</NextContinuationToken>' if continuation else ''
     body = (
         '<?xml version="1.0" encoding="UTF-8"?>'
@@ -714,6 +716,18 @@ async def test_list_files_returns_nothing_for_an_empty_prefix() -> None:
     assert files == ()
 
 
+async def test_list_files_raises_when_the_continuation_token_repeats() -> None:
+    async with _paged_bucket({None: _PAGE_1, 'page-2-token': _PAGE_1}) as s:
+        with pytest.raises(fetchers.ListingError, match='PMC9'):
+            await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+
+
+async def test_list_files_reads_a_blank_size_as_unknown() -> None:
+    async with _paged_bucket({None: _s3_page(['PMC9.1/data.csv'], size=' ')}) as s:
+        files = await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+    assert [(f.filename, f.size_bytes) for f in files] == [('data.csv', None)]
+
+
 @pytest.mark.parametrize(
     'failure',
     [httpx2.Response(500), httpx2.Response(403), httpx2.ConnectError],
@@ -752,8 +766,16 @@ async def test_list_files_raises_when_a_later_page_fails(
             content=b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
             b'<IsTruncated>false</IsTruncated><Contents><Size>7</Size></Contents></ListBucketResult>',
         ),
+        _s3_page(['PMC9.1/data.csv'], size='7 bytes'),
     ],
-    ids=['malformed-xml', 'not-a-listing', 'truncated-without-token', 'no-truncation-flag', 'entry-without-key'],
+    ids=[
+        'malformed-xml',
+        'not-a-listing',
+        'truncated-without-token',
+        'no-truncation-flag',
+        'entry-without-key',
+        'entry-with-non-integer-size',
+    ],
 )
 async def test_list_files_raises_on_a_page_it_cannot_read_in_full(page: httpx2.Response) -> None:
     async with _paged_bucket({None: page}) as s:

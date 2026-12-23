@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import httpx2
+import pytest
 
 from litfetch import artifacts, ids, serde, sessions, source_metadata
 from tests import conftest
@@ -93,6 +94,43 @@ def test_jats_licence_from_ext_link_in_licence_paragraph() -> None:
     assert meta.licence == _READING_URL
 
 
+def test_jats_licence_from_ext_link_with_an_upper_case_scheme() -> None:
+    content = _jats_licence(
+        '<license-p>Published under <ext-link xlink:href="HTTPS://licences.example/BY-NC">these terms</ext-link>.'
+        '</license-p>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == 'HTTPS://licences.example/BY-NC'
+
+
+def test_jats_licence_from_ext_links_that_all_name_one_target() -> None:
+    content = _jats_licence(
+        f'<license-p>Published under <ext-link xlink:href="{_READING_URL}">CC BY-NC</ext-link>; the'
+        f' <ext-link xlink:href="{_READING_URL}">deed</ext-link> states the terms.</license-p>',
+        license_type='open-access',
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_ext_links_naming_several_targets_state_no_licence_url() -> None:
+    content = _jats_licence(
+        '<license-p>Published under <ext-link xlink:href="https://publisher.example/terms">our terms</ext-link>,'
+        f' which incorporate <ext-link xlink:href="{_READING_URL}">CC BY-NC</ext-link>.</license-p>',
+        license_type='open-access',
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == 'open-access'
+
+
+def test_jats_licence_ref_is_read_under_a_variant_of_the_ali_namespace() -> None:
+    content = _jats_licence(
+        f'<ali:license_ref>{_READING_URL}</ali:license_ref><license-p>Read it freely.</license-p>'
+    ).replace(b'http://www.niso.org/schemas/ali/1.0/', b'https://www.niso.org/schemas/ali/1.0')
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
 def test_jats_licence_ignores_ext_link_that_is_not_a_url() -> None:
     content = _jats_licence(
         '<license-p>Ask <ext-link xlink:href="mailto:rights@publisher.example">us</ext-link>.</license-p>'
@@ -102,13 +140,22 @@ def test_jats_licence_ignores_ext_link_that_is_not_a_url() -> None:
     assert meta.licence.startswith('Ask')
 
 
-def test_jats_licence_prefers_reading_licence_ref_over_text_mining_one() -> None:
+@pytest.mark.parametrize('specific_use', ['textmining', 'TextMining', 'tdm', 'TDM'])
+def test_jats_licence_prefers_reading_licence_ref_over_text_mining_one(specific_use: str) -> None:
     content = _jats_licence(
-        f'<ali:license_ref specific-use="textmining">{_TEXT_MINING_URL}</ali:license_ref>'
+        f'<ali:license_ref specific-use="{specific_use}">{_TEXT_MINING_URL}</ali:license_ref>'
         f'<ali:license_ref start_date="2030-01-01">{_READING_URL}</ali:license_ref>'
     )
     meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
     assert meta.licence == _READING_URL
+
+
+def test_jats_blank_licence_link_is_read_as_absent() -> None:
+    content = _jats_licence('<license-p>Open access.</license-p>', license_type='open-access').replace(
+        b'<license ', b'<license xlink:href=" " '
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == 'open-access'
 
 
 def test_jats_text_mining_licence_ref_alone_is_the_licence_without_its_prose() -> None:
