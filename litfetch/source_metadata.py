@@ -16,7 +16,9 @@ Both return the licence *raw*; mapping to an SPDX id is the consumer's.
 
 from __future__ import annotations
 
+import datetime
 import logging
+import urllib.parse
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 
@@ -32,13 +34,16 @@ _BOOK_PART_PERMISSIONS = (('book-part', 'book-part-meta', 'permissions'), ('book
 # `specific-use` values marking an `<ali:license_ref>` as the text-and-data-mining licence.
 _TEXT_MINING_USES = frozenset({'textmining', 'tdm'})
 
+_CREATIVE_COMMONS_HOSTS = frozenset({'creativecommons.org', 'www.creativecommons.org'})
+_CREATIVE_COMMONS_DEED_PATHS = ('/licenses/', '/publicdomain/')
+
 
 def _localname(tag: str) -> str:
     """Return an XML tag/attribute name without its namespace."""
     return tag.rsplit('}', 1)[-1]
 
 
-def extract_source_metadata(blob: artifacts.Blob) -> artifacts.SourceMetadata:
+def extract_source_metadata(blob: artifacts.Blob, *, as_of: datetime.date | None = None) -> artifacts.SourceMetadata:
     """Read access terms from a body ``blob``, dispatched on its media type.
 
     Returns a :class:`~litfetch.artifacts.SourceMetadata` with ``basis='artifact'``
@@ -46,21 +51,30 @@ def extract_source_metadata(blob: artifacts.Blob) -> artifacts.SourceMetadata:
     and ``access`` ``None`` when a document that parses states none.  An empty one
     (all ``None``) means the bytes were not read: a media type that carries no
     licence (e.g. PDF), or a body that does not parse.
+
+    Args:
+        blob: The fetched body.
+        as_of: The date the terms are read for.  A JATS ``<ali:license_ref>``
+            states the date its licence takes effect (``start_date``); one that
+            starts after ``as_of`` is not yet in force and is passed over.
+            Defaults to today (UTC).
     """
     media_type = blob.file.media_type
     if media_type == artifacts.JATS_XML:
-        return _from_jats(blob.content)
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        return _from_jats(blob.content, as_of or today)
     if media_type == artifacts.ELSEVIER_XML:
         return _from_elsevier(blob.content)
     return artifacts.SourceMetadata()
 
 
-def _from_jats(content: bytes) -> artifacts.SourceMetadata:
-    """Extract the licence from a JATS ``<permissions>/<license>``.
+def _from_jats(content: bytes, as_of: datetime.date) -> artifacts.SourceMetadata:
+    """Extract the licence from a JATS ``<permissions>/<license>``, as in force on ``as_of``.
 
-    Reports the licence URL the ``<license>`` states (see :func:`_licence_url`);
-    when it states none, its ``license-type`` word, then its text.  ``access`` is flagged open only when the
-    ``license-type`` itself says so -- OA status proper comes from an authority.
+    Reports the licence URL the ``<license>`` states (see :func:`_first_licence`);
+    when it states none, its ``license-type`` word, then its text.  ``access`` is
+    flagged open only when the ``license-type`` itself says so -- OA status
+    proper comes from an authority.
 
     A BITS ``<book-part-wrapper>`` (an NCBI Bookshelf book part) is read from
     the part's own ``<book-part-meta>`` first, then the enclosing
@@ -75,7 +89,7 @@ def _from_jats(content: bytes) -> artifacts.SourceMetadata:
         logger.exception('JATS source-metadata parse failed')
         return artifacts.SourceMetadata()
     for scope in _licence_scopes(root):
-        meta = _first_licence(scope)
+        meta = _first_licence(scope, as_of)
         if meta is not None:
             return meta
     return artifacts.SourceMetadata(basis='artifact')
@@ -99,50 +113,90 @@ def _child_path(el: ET.Element, names: Iterable[str]) -> ET.Element | None:
     return el
 
 
-def _first_licence(scope: ET.Element) -> artifacts.SourceMetadata | None:
-    """Return the terms of the first ``<license>`` under ``scope`` that states any, else ``None``."""
+def _first_licence(scope: ET.Element, as_of: datetime.date) -> artifacts.SourceMetadata | None:
+    """Return the terms the ``<license>`` elements under ``scope`` state, else ``None``.
+
+    The first ``<license>`` that states any, in document order -- except that
+    one whose only URL is a text-mining ``<ali:license_ref>`` is passed over
+    when a later ``<license>`` states terms.  A ``<license>`` states, in order:
+    its own ``xlink:href``; the ``<ali:license_ref>`` in force that is not
+    marked ``specific-use="textmining"`` (or ``"tdm"``); the one in force that
+    is; the Creative Commons deed its ``<ext-link>`` elements name; its
+    ``license-type`` word; its text.
+    """
+    text_mining: artifacts.SourceMetadata | None = None
     for el in scope.iter():
         if _localname(el.tag) != 'license':
             continue
         license_type = el.attrib.get('license-type')
-        licence = _licence_url(el) or license_type or ' '.join(el.itertext()).strip() or None
+        reading_url = _href(el) or _ref_in_force(el, as_of, text_mining=False)
+        text_mining_url = None if reading_url else _ref_in_force(el, as_of, text_mining=True)
+        stated_url = reading_url or text_mining_url or _creative_commons_deed(el)
+        licence = stated_url or license_type or ' '.join(el.itertext()).strip() or None
         access = 'open-access' if license_type and 'open' in license_type.lower() else None
-        if licence or access:
-            return artifacts.SourceMetadata(licence=licence, access=access, basis='artifact')
-    return None
+        if not (licence or access):
+            continue
+        meta = artifacts.SourceMetadata(licence=licence, access=access, basis='artifact')
+        if text_mining_url is None:
+            return meta
+        text_mining = text_mining or meta
+    return text_mining
 
 
-def _licence_url(license_el: ET.Element) -> str | None:
-    """Return the licence URL a JATS ``<license>`` states, else ``None``.
+def _ref_in_force(license_el: ET.Element, as_of: datetime.date, *, text_mining: bool) -> str | None:
+    """Return the URL of the ``<ali:license_ref>`` in force on ``as_of``, among the text-mining ones or the others.
 
-    Read from, in order: the element's own ``xlink:href``; the first
-    ``<ali:license_ref>`` not marked ``specific-use="textmining"`` (or
-    ``"tdm"``); the first ``<ali:license_ref>`` whatever its ``specific-use``;
-    the http(s) target of its ``<ext-link>`` elements, when they all name one.
-    An ``<ext-link>`` is a link in the licence's prose, not a statement of the
-    licence, so several targets (a publisher's terms page beside the deed, say)
-    state no single URL.
+    A ref takes effect on its ``start_date`` and, without one, from publication.
+    Of those in force the latest to start is the current one; among refs that
+    start together, the first in document order.
     """
-    href = _href(license_el)
-    if href:
-        return href
-    refs = [
-        (ref.attrib.get('specific-use') or '', (ref.text or '').strip())
-        for ref in license_el.iter()
-        if _localname(ref.tag) == 'license_ref'
-    ]
-    url = next((url for use, url in refs if url and use.lower() not in _TEXT_MINING_USES), None)
-    url = url or next((url for _, url in refs if url), None)
-    if url:
-        return url
-    targets = {
-        target
-        for link in license_el.iter()
-        if _localname(link.tag) == 'ext-link'
-        and (target := _href(link))
-        and target.lower().startswith(('http://', 'https://'))
-    }
-    return targets.pop() if len(targets) == 1 else None
+    current: tuple[datetime.date, str] | None = None
+    for ref in license_el.iter():
+        if _localname(ref.tag) != 'license_ref':
+            continue
+        url = (ref.text or '').strip()
+        marked = (ref.attrib.get('specific-use') or '').lower() in _TEXT_MINING_USES
+        start = _start_date(ref)
+        if not url or marked != text_mining or start > as_of:
+            continue
+        if current is None or start > current[0]:
+            current = (start, url)
+    return current[1] if current else None
+
+
+def _start_date(ref: ET.Element) -> datetime.date:
+    """Return the ``start_date`` of an ``<ali:license_ref>``; ``date.min`` when it has none or it is not an ISO date."""
+    text = next((v for k, v in ref.attrib.items() if _localname(k) == 'start_date'), '')
+    try:
+        return datetime.date.fromisoformat(text.strip())
+    except ValueError:
+        return datetime.date.min
+
+
+def _creative_commons_deed(license_el: ET.Element) -> str | None:
+    """Return the Creative Commons deed the ``<ext-link>`` elements of a ``<license>`` name, as printed, else ``None``.
+
+    An ``<ext-link>`` is a link in the licence's prose, not a statement of the
+    licence: one to a permissions desk or a publisher's terms page names no
+    licence.  Only a deed under ``creativecommons.org/licenses/`` or
+    ``/publicdomain/`` is taken, and only when every such link names the same
+    one -- scheme, letter case and a trailing slash aside.
+    """
+    deeds: dict[str, str] = {}
+    for link in license_el.iter():
+        target = _href(link) if _localname(link.tag) == 'ext-link' else None
+        if not target:
+            continue
+        try:
+            parts = urllib.parse.urlsplit(target)
+            host = parts.hostname
+        except ValueError:
+            continue
+        path = parts.path.lower().rstrip('/') + '/'
+        is_deed = host in _CREATIVE_COMMONS_HOSTS and path.startswith(_CREATIVE_COMMONS_DEED_PATHS)
+        if parts.scheme.lower() in ('http', 'https') and is_deed and path not in _CREATIVE_COMMONS_DEED_PATHS:
+            deeds.setdefault(path, target)
+    return next(iter(deeds.values())) if len(deeds) == 1 else None
 
 
 def _href(el: ET.Element) -> str | None:

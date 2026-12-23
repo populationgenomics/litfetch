@@ -86,9 +86,10 @@ class ListingError(errors.UpstreamError):
     The source never gave a complete answer -- a transport failure, an error
     status (after the session's retries), or a response it cannot read in
     full -- so nothing is known about which files exist.  Every bundled source
-    raises it, keeping the empty listing for a definitive "no files": the
-    upstream answered and holds no record of the article, its record names no
-    file, or the source lacks the identifier, contact or credential to ask.  A
+    raises it rather than report a failed listing as an empty one.  An empty
+    listing states one of two things: the upstream answered and holds no file
+    for the article, or the source did not ask -- it makes no request without
+    the identifier, contact or credential the request needs.  A
     throttled or unavailable upstream may answer a later retry; a
     contact or credential the upstream refuses fails every listing until the
     caller corrects it.  The underlying transport or parse error, if any, is
@@ -1012,6 +1013,8 @@ async def _springer_meta_pdf(http: _http.Http, doi: str, api_key: str) -> tuple[
     data = await _records.get_json_object(
         http, _SPRINGER_META_BASE, params={'q': f'doi:{doi}', 'api_key': api_key}, context=context
     )
+    if data.get('records') is None:  # a query that matches nothing still answers with an empty `records`
+        raise _records.RecordLookupError(f'{context}: the response has no records')
     records = _records.objects(data, 'records', context)
     if not records:
         return None

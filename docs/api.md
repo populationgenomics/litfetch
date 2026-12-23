@@ -162,7 +162,8 @@ Every bundled source raises it:
   failure, an error status (after the session's retries), a redirect or a 200
   it cannot read. "The upstream has no record of the article" is not a failure
   and lists nothing: a 404 from Unpaywall, Semantic Scholar or Crossref, and a
-  200 with no matching record from Springer. One redirect is followed:
+  200 whose `records` is empty from Springer (a 200 without `records` is a
+  failure). One redirect is followed:
   Crossref's from an aliased DOI to its primary record.
 
 So a listing fails while any one source that makes a request is failing. A
@@ -198,7 +199,9 @@ An empty tuple means every source asked completed its listing and none listed a
 file of the `kind` asked for. A source makes no request and lists nothing when
 it lacks what the request needs: an identifier in `article_ids` (no `pmcid` for
 `PmcOaFetcher`), a contact for `UnpaywallFileSource`, a `springer_meta_api_key`
-for `SpringerFileSource`.
+for `SpringerFileSource`. That is not an error, so a file-set recorded without
+a contact or without the Springer key holds nothing from that source and
+nothing says so: configure both to have those sources asked.
 
 ### `fetch_file`
 
@@ -239,8 +242,10 @@ class FileSource(Protocol):
 ```
 
 A `list_files` that cannot complete its listing raises `ListingError` rather
-than return the files gathered before the failure, or none; an empty tuple
-states that the article has no file at that source. `kinds` names every
+than return the files gathered before the failure, or none. An empty tuple
+states that the source found no file: its upstream holds none for the article,
+or the source did not ask for want of an identifier, contact or credential.
+`kinds` names every
 `FileKind` the source can list and is required: `Session.list_files` raises
 `TypeError` for a source whose `kinds` is not a frozenset of `FileKind`, and
 `ValueError` for a listed file of a kind its source does not declare.
@@ -432,7 +437,7 @@ but returns it **raw** — mapping to an SPDX id is the consumer's job. The
 ### `extract_source_metadata`
 
 ```python
-def extract_source_metadata(blob: Blob) -> SourceMetadata
+def extract_source_metadata(blob: Blob, *, as_of: datetime.date | None = None) -> SourceMetadata
 ```
 
 Read the licence *from the body bytes* — JATS `<permissions>/<license>` or
@@ -441,11 +446,23 @@ exactly those bytes). A BITS `<book-part-wrapper>` (a Bookshelf book part) is
 read from the part's own `<book-part-meta>` first, then the book's
 `<book-meta>`, so the part's terms win over the book's. For JATS, `licence` is
 the URL the `<license>` states — its own `xlink:href`, else an
-`<ali:license_ref>` not marked `specific-use="textmining"` (or `"tdm"`), else any
-`<ali:license_ref>`, else the http(s) target of its `<ext-link>`s when they all
-name one — and only when it states none, its `license-type` word, then its
-text. A JATS, BITS or Elsevier document that parses and states no licence
-returns `licence` and `access` `None` with `basis='artifact'`. An empty
+`<ali:license_ref>` not marked `specific-use="textmining"` (or `"tdm"`), else a
+text-mining `<ali:license_ref>`, else the Creative Commons deed its
+`<ext-link>`s name when they name one — and only when it states none, its
+`license-type` word, then its text. Any other `<ext-link>` (a permissions desk,
+a publisher's terms page) is prose, not a statement of the licence.
+
+An `<ali:license_ref>` takes effect on its `start_date`, or from publication
+without one. The one read is the latest in force on `as_of` (default: today,
+UTC), so a licence that starts after an embargo is not reported before it
+starts. When `<permissions>` holds several `<license>` elements the first that
+states terms is read, except that one holding only a text-mining
+`<ali:license_ref>` is passed over for a later one.
+
+A document that parses and states no licence
+returns `licence` and `access` `None` with `basis='artifact'`; the root element
+is not checked, so this holds for any well-formed XML under a JATS or Elsevier
+media type. An empty
 `SourceMetadata` (all `None`) means the bytes were not read: a media type that
 carries no licence (e.g. PDF), or a body that does not parse. Synchronous — it
 parses bytes you already hold.

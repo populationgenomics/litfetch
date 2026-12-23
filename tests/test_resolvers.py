@@ -119,11 +119,20 @@ async def test_s2_resolver_returns_the_bundle_unchanged_without_a_record(
     assert result == ids.ArticleIds(pmid='9')
 
 
-async def test_s2_resolver_returns_the_bundle_unchanged_when_the_record_is_of_another_shape() -> None:
-    answer = httpx2.Response(200, json={'externalIds': ['none']})
+@pytest.mark.parametrize(
+    'record',
+    [
+        pytest.param({'externalIds': ['none']}, id='ids-not-an-object'),
+        pytest.param({'externalIds': {'PubMed': True}}, id='pmid-a-boolean'),
+    ],
+)
+async def test_s2_resolver_returns_the_bundle_unchanged_when_the_record_is_of_another_shape(
+    record: dict[str, object],
+) -> None:
+    answer = httpx2.Response(200, json=record)
     async with conftest.answering_session(answer) as s:
-        result = await resolvers.SemanticScholarResolver()(ids.ArticleIds(pmid='9'), s)
-    assert result == ids.ArticleIds(pmid='9')
+        result = await resolvers.SemanticScholarResolver()(ids.ArticleIds(doi=_DOI), s)
+    assert result == ids.ArticleIds(doi=_DOI)
 
 
 # --- chain ---------------------------------------------------------------
