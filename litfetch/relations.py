@@ -118,7 +118,7 @@ async def _crossref_relations(http: _http.Http, doi: str) -> list[tuple[Relation
                 linked = _records.field(entry, 'id', str, context)
                 if linked and _records.field(entry, 'id-type', str, context) == 'doi':
                     out.append((kind, linked))
-    except _records.RecordLookupError:
-        logger.warning('Crossref lookup failed for %s', doi, exc_info=True)
+    except _records.RecordLookupError as e:
+        logger.warning('Relations not found: %s', e)
         return []
     return out

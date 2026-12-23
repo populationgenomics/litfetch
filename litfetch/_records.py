@@ -6,7 +6,8 @@ apart: the record, "no record under that key", and no usable answer at all.
 for the second where the upstream has such an answer, and raise
 :class:`RecordLookupError` for the third.  :func:`field` and :func:`objects`
 read a record's members and raise the same error for a value of a type the
-upstream does not document, so a caller handles one error for the whole lookup.
+upstream does not document: a record of another shape is a failed lookup, and a
+caller handles one error for the whole of it.
 """
 
 from __future__ import annotations
@@ -64,14 +65,16 @@ def _json_object(response: httpx2.Response, context: str) -> dict:
 
 
 def _redirect_target(url: str, response: httpx2.Response, under: str, context: str) -> str:
-    """Return the URL a redirect from ``url`` names, without its query, if it lies under ``under``."""
+    """Return the URL a redirect from ``url`` names, without its query, if it names a record under ``under``."""
     location = response.headers.get('Location')
     if not location:
         raise RecordLookupError(f'{context}: HTTP {response.status_code} without a Location')
     parts = urllib.parse.urlsplit(urllib.parse.urljoin(url, location))
     target = urllib.parse.urlunsplit(parts._replace(query='', fragment=''))
-    if not target.startswith(under):
-        raise RecordLookupError(f'{context}: HTTP {response.status_code} to a URL outside {under}')
+    # A dot segment would resolve to a path outside the prefix the string still starts with.
+    dot_segment = any(urllib.parse.unquote(segment) in ('.', '..') for segment in parts.path.split('/'))
+    if not target.startswith(under) or target == under or dot_segment:
+        raise RecordLookupError(f'{context}: HTTP {response.status_code} to a URL that is not a record under {under}')
     return target
 
 

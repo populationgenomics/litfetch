@@ -46,7 +46,10 @@ async def fetch_work(doi: str, *, http: _http.Http, mailto: str | None = None) -
     )
     if envelope is None:
         return None
-    message = envelope.get('message')
-    if not isinstance(message, dict):
+    message_type = _records.field(envelope, 'message-type', str, context)
+    if message_type not in (None, 'work'):
+        raise _records.RecordLookupError(f'{context}: response is a {message_type}, not a work')
+    message = _records.field(envelope, 'message', dict, context)
+    if message is None:
         raise _records.RecordLookupError(f'{context}: response has no message object')
     return message

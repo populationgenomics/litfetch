@@ -159,10 +159,11 @@ Every bundled source raises it:
   that repeats.
 - `UnpaywallFileSource`, `SemanticScholarFileSource`, `CrossrefFileSource`,
   `SpringerFileSource`: each makes one lookup, and raises on a transport
-  failure, an error status (after the session's retries) or a 200 it cannot
-  read. "The upstream has no record of the article" is not a failure and lists
-  nothing: a 404 from Unpaywall, Semantic Scholar or Crossref, and a 200 with
-  no matching record from Springer.
+  failure, an error status (after the session's retries), a redirect or a 200
+  it cannot read. "The upstream has no record of the article" is not a failure
+  and lists nothing: a 404 from Unpaywall, Semantic Scholar or Crossref, and a
+  200 with no matching record from Springer. One redirect is followed:
+  Crossref's from an aliased DOI to its primary record.
 
 So a listing fails while any one source that makes a request is failing. A
 throttled or unavailable upstream may answer a later retry; the keyless Semantic
@@ -183,13 +184,14 @@ without the sources that fail, list again without each; inside a
 ```python
 sources = list(default_file_sources())
 lacking = []  # names of the sources the recorded file-set is missing
-while True:
-    try:
-        files = await session.list_files(ids, sources=sources)
-        break
-    except ListingError as e:
-        lacking.append(e.source)
-        sources = [src for src in sources if src.name != e.source]
+async with session.scope() as s:
+    while True:
+        try:
+            files = await s.list_files(ids, sources=sources)
+            break
+        except ListingError as e:
+            lacking.append(e.source)
+            sources = [src for src in sources if src.name != e.source]
 ```
 
 An empty tuple means every source asked completed its listing and none listed a

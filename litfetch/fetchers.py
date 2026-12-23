@@ -87,8 +87,9 @@ class ListingError(Exception):
     status (after the session's retries), or a response it cannot read in
     full -- so nothing is known about which files exist.  Every bundled source
     raises it, keeping the empty listing for a definitive "no files": the
-    upstream answered and holds no record of the article, or its record names
-    no file.  A throttled or unavailable upstream may answer a later retry; a
+    upstream answered and holds no record of the article, its record names no
+    file, or the source lacks the identifier, contact or credential to ask.  A
+    throttled or unavailable upstream may answer a later retry; a
     contact or credential the upstream refuses fails every listing until the
     caller corrects it.  The underlying transport or parse error, if any, is
     chained as ``__cause__``.
@@ -270,8 +271,8 @@ async def crossref_elsevier_xml_link(http: _http.Http, doi: str) -> str | None:
             url = _records.field(link, 'URL', str, context)
             if url and urllib.parse.urlparse(url).netloc.endswith(_ELSEVIER_HOST):
                 return url
-    except _records.RecordLookupError:
-        logger.warning('Crossref lookup failed for %s', doi, exc_info=True)
+    except _records.RecordLookupError as e:
+        logger.warning('Elsevier link not located: %s', e)
     return None
 
 

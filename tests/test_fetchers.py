@@ -1273,6 +1273,9 @@ async def test_crossref_lists_nothing_when_an_alias_leads_to_no_record() -> None
         pytest.param('https://elsewhere.example/works/10.1016/j.test.2024.01.002', id='another-host'),
         pytest.param('http://api.crossref.org/works/10.1016/j.test.2024.01.002', id='plain-http'),
         pytest.param('/members/78', id='outside-works'),
+        pytest.param('https://api.crossref.org/works/../members/78', id='dot-segment'),
+        pytest.param('https://api.crossref.org/works/%2e%2e/members/78', id='encoded-dot-segment'),
+        pytest.param('/works/', id='the-works-list'),
     ],
 )
 async def test_crossref_raises_on_a_redirect_that_leaves_the_works_api(location: str) -> None:
@@ -1282,6 +1285,12 @@ async def test_crossref_raises_on_a_redirect_that_leaves_the_works_api(location:
         with pytest.raises(fetchers.ListingError):
             await s.list_files(ids.ArticleIds(doi=_DOI), sources=(fetchers.CrossrefFileSource(),))
     assert seen == [f'https://api.crossref.org{_CROSSREF_PATH}?mailto=test%40example.org']
+
+
+async def test_crossref_raises_on_a_record_that_is_not_a_work() -> None:
+    answer = httpx2.Response(200, json={'message-type': 'work-list', 'message': {'items': []}})
+    with pytest.raises(fetchers.ListingError):
+        await _list_from(fetchers.CrossrefFileSource(), answer)
 
 
 async def test_crossref_raises_on_a_second_redirect() -> None:
@@ -1308,6 +1317,24 @@ async def test_elsevier_declines_when_the_crossref_lookup_fails(
     async with conftest.answering_session(answer) as s:
         blob = await fetchers.ElsevierFetcher().fetch(ids.ArticleIds(doi=_DOI), credentials=_ELS_CREDS, http=s)
     assert blob is None
+
+
+async def test_elsevier_passes_over_a_text_xml_link_on_another_host(
+    patch_transport: conftest.InstallTransport,
+) -> None:
+    links = [
+        {'URL': 'https://publisher.example/article.xml', 'content-type': 'text/xml'},
+        {'URL': _ELS_LINK, 'content-type': 'text/xml'},
+    ]
+    transport = patch_transport(
+        {
+            f'GET {_CROSSREF_PATH}': [httpx2.Response(200, json={'message-type': 'work', 'message': {'link': links}})],
+            f'GET {_ELS_FETCH_PATH}': [httpx2.Response(200, content=_ELS_FULL_TEXT)],
+        }
+    )
+    blob = await _fetch(fetchers.ElsevierFetcher(), ids.ArticleIds(doi=_DOI), credentials=_ELS_CREDS)
+    assert blob is not None
+    assert [c[0] for c in transport.calls] == [f'GET {_CROSSREF_PATH}', f'GET {_ELS_FETCH_PATH}']
 
 
 # --- ListingError.source ----------------------------------------------------

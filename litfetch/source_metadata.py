@@ -196,8 +196,8 @@ async def resolve_access(
         best = _records.field(data, 'best_oa_location', dict, context)
         licence = (_records.field(best, 'license', str, context) if best else None) or None
         access = _records.field(data, 'oa_status', str, context) or None
-    except _records.RecordLookupError:
-        logger.warning('Unpaywall lookup failed for %s', article_ids.doi, exc_info=True)
+    except _records.RecordLookupError as e:
+        logger.warning('Access not resolved: %s', e)
         return artifacts.SourceMetadata()
     if licence is None and access is None:
         return artifacts.SourceMetadata()

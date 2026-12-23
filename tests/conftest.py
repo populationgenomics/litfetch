@@ -75,11 +75,11 @@ InstallTransport = Callable[[dict[str, list[httpx2.Response]]], RecordingTranspo
 def answering_session(
     answer: httpx2.Response | type[httpx2.TransportError], *, contact: str | None = None
 ) -> sessions.Session:
-    """A Session whose every request gets ``answer`` (a transport error type is raised); no retries."""
+    """A Session whose every request gets a copy of ``answer`` (a transport error type is raised); no retries."""
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         if isinstance(answer, httpx2.Response):
-            return answer
+            return httpx2.Response(answer.status_code, headers=answer.headers, content=answer.content)
         raise answer('request failed', request=request)
 
     transport = httpx2.MockTransport(handler)

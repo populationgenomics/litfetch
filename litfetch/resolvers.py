@@ -398,7 +398,7 @@ class SemanticScholarResolver:
 
     async def __call__(self, article_ids: ids.ArticleIds, http: _http.Http) -> ids.ArticleIds:
         """Return ``article_ids`` enriched from Semantic Scholar's external ids."""
-        context = 'Semantic Scholar record'
+        context = f'Semantic Scholar record for {semantic_scholar.paper_id(article_ids)}'
         try:
             data = await semantic_scholar.fetch_paper(
                 article_ids, http=http, fields='externalIds', api_key=self._api_key
@@ -409,8 +409,8 @@ class SemanticScholarResolver:
             pubmed = _records.field(external, 'PubMed', (str, int), context)
             pmcid = _records.field(external, 'PubMedCentral', str, context)
             doi = _records.field(external, 'DOI', str, context)
-        except _records.RecordLookupError:
-            logger.warning('Semantic Scholar lookup failed', exc_info=True)
+        except _records.RecordLookupError as e:
+            logger.warning('Identifiers not resolved: %s', e)
             return article_ids
         return article_ids.merge(
             ids.ArticleIds(
