@@ -462,9 +462,16 @@ async def resolve_access(     # also Session.resolve_access(self, ...)
 
 Assert the licence / OA status from **Unpaywall**, keyed on the DOI, with
 `basis='unpaywall'` — for a paper whose bytes carry none. Returns an empty
-`SourceMetadata` when there is no DOI, the lookup fails, or Unpaywall has no
-record. Unpaywall **requires** an `email`; it defaults to the session `contact`
-and can be overridden here — without either, the lookup is skipped.
+`SourceMetadata` when there is no DOI, Unpaywall has no record of it, or the
+record states neither. Unpaywall **requires** an `email`; it defaults to the
+session `contact` and can be overridden here — without either, the lookup is
+skipped and the result is empty.
+
+Raises `AccessLookupError` when the lookup fails — a transport failure, an
+error status (after the session's retries) or a record it cannot read — so "no
+answer" is never returned as "no terms". The statuses and their caching are
+those of `UnpaywallFileSource` under [`list_files`](#list_files); the underlying
+transport or parse error, when there is one, is chained as `__cause__`.
 
 ## Relations
 

@@ -170,6 +170,10 @@ if meta.licence is None:
     meta = await resolve_access(ArticleIds(doi='10.1016/j.cell.2020.01.001'))
 ```
 
+`resolve_access` raises `AccessLookupError` when the Unpaywall lookup fails; an
+empty result means Unpaywall was not asked or states no terms (see
+[`resolve_access`](docs/api.md#resolve_access)).
+
 ### Resolvers stand alone
 
 Each resolver is usable on its own as a cross-reference tool, independent of

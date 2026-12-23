@@ -171,6 +171,20 @@ def _from_elsevier(content: bytes) -> artifacts.SourceMetadata:
     return artifacts.SourceMetadata(licence=licence, access=access, basis='artifact')
 
 
+class AccessLookupError(Exception):
+    """The access authority gave no answer about a paper.
+
+    The Unpaywall lookup failed -- a transport failure, an error status (after
+    the session's retries), or a record it cannot read -- so nothing is known
+    about the paper's licence or OA status.  An empty
+    :class:`~litfetch.artifacts.SourceMetadata` states something else: Unpaywall
+    was not asked, or it answered and holds no record or no terms.  A throttled
+    or unavailable Unpaywall may answer a later retry; an email it refuses fails
+    every lookup until the caller corrects it.  The underlying transport or
+    parse error, if any, is chained as ``__cause__``.
+    """
+
+
 async def resolve_access(
     article_ids: ids.ArticleIds,
     *,
@@ -183,10 +197,14 @@ async def resolve_access(
     external authority.  Returns :class:`~litfetch.artifacts.SourceMetadata` with
     ``basis='unpaywall'`` -- ``licence`` from the best OA location's raw
     ``license``, ``access`` from the raw ``oa_status`` -- or an empty one when
-    there is no DOI, the lookup fails, or Unpaywall has no record.  ``http`` is
-    the :class:`~litfetch._http.Http` to issue the request on; ``email``
-    identifies the caller per Unpaywall's policy and defaults to the session
-    ``contact`` -- without either, the lookup is skipped (Unpaywall requires it).
+    there is no DOI, Unpaywall has no record of it, or the record states neither.
+    ``http`` is the :class:`~litfetch._http.Http` to issue the request on;
+    ``email`` identifies the caller per Unpaywall's policy and defaults to the
+    session ``contact`` -- without either, the lookup is skipped (Unpaywall
+    requires it) and the result is empty.
+
+    Raises:
+        AccessLookupError: If the Unpaywall lookup fails.
     """
     context = f'Unpaywall record for {article_ids.doi}'
     try:
@@ -197,8 +215,7 @@ async def resolve_access(
         licence = (_records.field(best, 'license', str, context) if best else None) or None
         access = _records.field(data, 'oa_status', str, context) or None
     except _records.RecordLookupError as e:
-        logger.warning('Access not resolved: %s', e)
-        return artifacts.SourceMetadata()
+        raise AccessLookupError(str(e)) from e.__cause__
     if licence is None and access is None:
         return artifacts.SourceMetadata()
     return artifacts.SourceMetadata(licence=licence, access=access, basis='unpaywall')

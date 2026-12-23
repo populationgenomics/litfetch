@@ -314,6 +314,9 @@ class Session:
 
         Unpaywall requires an email; it defaults to the session ``contact`` and
         can be overridden here. Without either, the lookup is skipped.
+
+        Raises:
+            AccessLookupError: If the Unpaywall lookup fails.
         """
         return await source_metadata.resolve_access(article_ids, http=self, email=email)
 
@@ -367,6 +370,9 @@ async def resolve_access(
     ``email`` is the Unpaywall identity (Unpaywall requires it; without one the
     lookup is skipped). It is passed only to Unpaywall, not promoted to the
     session ``contact``/User-Agent -- hold a :class:`Session` for that.
+
+    Raises:
+        AccessLookupError: If the Unpaywall lookup fails.
     """
     async with Session() as session:
         return await session.resolve_access(article_ids, email=email)
