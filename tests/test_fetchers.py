@@ -1058,3 +1058,124 @@ async def test_springer_filesource_fetch_follows_openurl_redirect() -> None:
         blob = await fetchers.SpringerFileSource().fetch_file(ref, http=s)
     assert blob is not None
     assert blob.content == b'%PDF-1.7 springer'
+
+
+# --- Lookup-backed file sources: a failed lookup against no record ---------
+
+_LOOKUP_SOURCES = [
+    pytest.param(fetchers.UnpaywallFileSource(email=_EMAIL), 'unpaywall', id='unpaywall'),
+    pytest.param(fetchers.SemanticScholarFileSource(), 'semantic_scholar', id='semantic_scholar'),
+    pytest.param(fetchers.CrossrefFileSource(), 'crossref_tdm', id='crossref_tdm'),
+    pytest.param(fetchers.SpringerFileSource(), 'springer', id='springer'),
+]
+
+
+async def _list_from(
+    source: fetchers.FileSource, answer: httpx2.Response | type[httpx2.TransportError]
+) -> tuple[artifacts.File, ...]:
+    """List ``_DOI``'s files from ``source`` alone, its lookup getting ``answer``."""
+    async with conftest.answering_session(answer) as s:
+        return await s.list_files(ids.ArticleIds(doi=_DOI), sources=(source,), credentials=_SPRINGER_META_CREDS)
+
+
+@pytest.mark.parametrize(('source', 'name'), _LOOKUP_SOURCES)
+async def test_lookup_source_raises_on_a_transport_failure(source: fetchers.FileSource, name: str) -> None:
+    with pytest.raises(fetchers.ListingError) as raised:
+        await _list_from(source, httpx2.ConnectError)
+    assert raised.value.source == name
+    assert isinstance(raised.value.__cause__, _http.RecordLookupError)
+    assert isinstance(raised.value.__cause__.__cause__, httpx2.ConnectError)
+
+
+@pytest.mark.parametrize(('source', 'name'), _LOOKUP_SOURCES)
+@pytest.mark.parametrize('status', [401, 422, 429, 503])
+async def test_lookup_source_raises_on_an_error_status(source: fetchers.FileSource, name: str, status: int) -> None:
+    with pytest.raises(fetchers.ListingError, match=f'HTTP {status}') as raised:
+        await _list_from(source, httpx2.Response(status, json={'error': 'refused'}))
+    assert raised.value.source == name
+
+
+@pytest.mark.parametrize(('source', 'name'), _LOOKUP_SOURCES)
+@pytest.mark.parametrize(
+    'body',
+    [
+        pytest.param(b'<html>gateway page</html>', id='not-json'),
+        pytest.param(b'["a", "list"]', id='json-but-not-an-object'),
+    ],
+)
+async def test_lookup_source_raises_on_an_unreadable_200(source: fetchers.FileSource, name: str, body: bytes) -> None:
+    with pytest.raises(fetchers.ListingError) as raised:
+        await _list_from(source, httpx2.Response(200, content=body))
+    assert raised.value.source == name
+
+
+@pytest.mark.parametrize(
+    'source',
+    [
+        pytest.param(fetchers.UnpaywallFileSource(email=_EMAIL), id='unpaywall'),
+        pytest.param(fetchers.SemanticScholarFileSource(), id='semantic_scholar'),
+        pytest.param(fetchers.CrossrefFileSource(), id='crossref_tdm'),
+    ],
+)
+async def test_lookup_source_lists_nothing_when_the_upstream_has_no_record(source: fetchers.FileSource) -> None:
+    assert await _list_from(source, httpx2.Response(404, json={'error': 'not found'})) == ()
+
+
+async def test_springer_filesource_lists_nothing_when_no_record_matches() -> None:
+    answer = httpx2.Response(200, json={'result': [{'total': '0'}], 'records': []})
+    assert await _list_from(fetchers.SpringerFileSource(), answer) == ()
+
+
+async def test_springer_filesource_raises_on_a_404() -> None:
+    # The Meta endpoint is a query: no match is a 200 with no records, so a 404 is not "no record".
+    with pytest.raises(fetchers.ListingError, match='HTTP 404'):
+        await _list_from(fetchers.SpringerFileSource(), httpx2.Response(404))
+
+
+async def test_springer_filesource_raises_when_records_is_not_a_list() -> None:
+    with pytest.raises(fetchers.ListingError, match='records'):
+        await _list_from(fetchers.SpringerFileSource(), httpx2.Response(200, json={'records': 'none'}))
+
+
+async def test_crossref_raises_on_a_200_without_a_message_object() -> None:
+    with pytest.raises(fetchers.ListingError, match='message'):
+        await _list_from(fetchers.CrossrefFileSource(), httpx2.Response(200, json={'status': 'ok'}))
+
+
+async def test_crossref_follows_an_aliased_doi_to_its_primary_record() -> None:
+    primary_path = '/works/10.1016/j.test.2024.01.002'
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == _CROSSREF_PATH:
+            return httpx2.Response(301, headers={'Location': primary_path})
+        assert request.url.path == primary_path
+        return _crossref_tdm_links()
+
+    factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))  # noqa: E731
+    async with sessions.Session(client_factory=factory) as s:
+        files = await s.list_files(ids.ArticleIds(doi=_DOI), sources=(fetchers.CrossrefFileSource(),))
+    assert [f.uri for f in files] == [_TDM_PDF, _TDM_XML]
+
+
+async def test_elsevier_declines_when_the_crossref_lookup_fails() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        blob = await fetchers.ElsevierFetcher().fetch(ids.ArticleIds(doi=_DOI), credentials=_ELS_CREDS, http=s)
+    assert blob is None
+
+
+async def test_session_list_files_names_the_source_that_failed() -> None:
+    async with _paged_bucket({None: _PAGE_1, 'page-2-token': httpx2.Response(503)}) as s:
+        with pytest.raises(fetchers.ListingError) as raised:
+            await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(_OneFileSource(), fetchers.PmcOaFetcher()))
+    assert raised.value.source == 'pmc_oa_s3'
+
+
+async def test_relisting_without_the_failed_source_returns_the_other_sources_files() -> None:
+    chosen = (_OneFileSource(), fetchers.SemanticScholarFileSource())
+    async with conftest.answering_session(httpx2.Response(429)) as s:
+        with pytest.raises(fetchers.ListingError) as raised:
+            await s.list_files(ids.ArticleIds(doi=_DOI), sources=chosen)
+        remaining = [source for source in chosen if source.name != raised.value.source]
+        files = await s.list_files(ids.ArticleIds(doi=_DOI), sources=remaining)
+    assert raised.value.source == 'semantic_scholar'
+    assert [f.source for f in files] == ['one_file']

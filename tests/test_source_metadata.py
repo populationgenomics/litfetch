@@ -338,3 +338,13 @@ async def test_resolve_access_noop_without_doi() -> None:
 async def test_resolve_access_empty_on_not_found(patch_transport: conftest.InstallTransport) -> None:
     patch_transport({f'GET {_UNPAYWALL_PATH}': [httpx2.Response(404)]})
     assert await sessions.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL) == artifacts.SourceMetadata()
+
+
+@pytest.mark.parametrize(
+    'answer', [httpx2.Response(503), httpx2.Response(422), httpx2.ConnectError], ids=['503', '422', 'transport']
+)
+async def test_resolve_access_empty_when_the_lookup_fails(
+    answer: httpx2.Response | type[httpx2.TransportError],
+) -> None:
+    async with conftest.answering_session(answer) as s:
+        assert await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL) == artifacts.SourceMetadata()

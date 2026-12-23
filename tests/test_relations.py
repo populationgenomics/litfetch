@@ -77,3 +77,8 @@ async def test_related_ids_dedupes_across_case(patch_transport: conftest.Install
 
 async def test_related_ids_noop_without_doi() -> None:
     assert await sessions.related_ids(ids.ArticleIds(pmid='1')) == ()
+
+
+async def test_related_ids_empty_when_the_crossref_lookup_fails() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        assert await s.related_ids(ids.ArticleIds(doi=_PUB)) == ()

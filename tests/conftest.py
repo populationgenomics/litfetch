@@ -8,6 +8,8 @@ from collections.abc import Callable
 import httpx2
 import pytest
 
+from litfetch import _http, sessions
+
 MINIMAL_JATS = b"""<?xml version='1.0'?>
 <article xmlns:xlink="http://www.w3.org/1999/xlink">
   <front>
@@ -68,6 +70,24 @@ class RecordingTransport(httpx2.AsyncBaseTransport):
 
 
 InstallTransport = Callable[[dict[str, list[httpx2.Response]]], RecordingTransport]
+
+
+def answering_session(
+    answer: httpx2.Response | type[httpx2.TransportError], *, contact: str | None = None
+) -> sessions.Session:
+    """A Session whose every request gets ``answer`` (a transport error type is raised); no retries."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if isinstance(answer, httpx2.Response):
+            return answer
+        raise answer('request failed', request=request)
+
+    transport = httpx2.MockTransport(handler)
+    return sessions.Session(
+        client_factory=lambda: httpx2.AsyncClient(transport=transport),
+        retry=_http.RetryPolicy(max_attempts=1),
+        contact=contact,
+    )
 
 
 @pytest.fixture

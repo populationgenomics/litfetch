@@ -11,13 +11,7 @@ rate-limited -- and selects the keyed vs unkeyed pace.
 
 from __future__ import annotations
 
-import logging
-
-import httpx2
-
 from litfetch import _doi, _http, ids
-
-logger = logging.getLogger(__name__)
 
 _PAPER_BASE = 'https://api.semanticscholar.org/graph/v1/paper'
 
@@ -50,22 +44,23 @@ async def fetch_paper(
 
     Returns:
         The parsed JSON record, or ``None`` when the bundle carries no id S2 can
-        key on, the lookup fails, or the response is not JSON.
+        key on or S2 has no paper under that id (a 404).
+
+    Raises:
+        _http.RecordLookupError: If the lookup fails: a transport error, any
+            other status (a 429 from the rate-limited public pool included), or
+            an unreadable body.
     """
     pid = paper_id(article_ids)
     if pid is None:
         return None
     headers = {'x-api-key': api_key} if api_key else None
     rate = _http.Rate.S2_KEYED if api_key else _http.Rate.S2_UNKEYED
-    try:
-        resp = await http.get(f'{_PAPER_BASE}/{pid}', params={'fields': fields}, headers=headers, rate=rate)
-    except httpx2.HTTPError:
-        logger.exception('Semantic Scholar request failed')
-        return None
-    if resp.status_code != 200:
-        return None
-    try:
-        return resp.json()
-    except ValueError:
-        logger.warning('Semantic Scholar returned a non-JSON response for %s', pid)
-        return None
+    return await _http.get_record(
+        http,
+        f'{_PAPER_BASE}/{pid}',
+        params={'fields': fields},
+        headers=headers,
+        rate=rate,
+        context=f'Semantic Scholar lookup for {pid}',
+    )

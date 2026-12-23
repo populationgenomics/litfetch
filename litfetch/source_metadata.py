@@ -188,7 +188,11 @@ async def resolve_access(
     identifies the caller per Unpaywall's policy and defaults to the session
     ``contact`` -- without either, the lookup is skipped (Unpaywall requires it).
     """
-    data = await unpaywall.fetch_record(article_ids, http=http, email=email)
+    try:
+        data = await unpaywall.fetch_record(article_ids, http=http, email=email)
+    except _http.RecordLookupError:
+        logger.warning('Unpaywall lookup failed for %s', article_ids.doi, exc_info=True)
+        return artifacts.SourceMetadata()
     if data is None:
         return artifacts.SourceMetadata()
     best = data.get('best_oa_location') or {}

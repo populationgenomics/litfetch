@@ -389,7 +389,8 @@ class SemanticScholarResolver:
 
     One lookup returns DOI / PubMed / PubMedCentral / arXiv ids for the paper.
     ``api_key`` is optional (the public endpoint is rate-limited but keyless).
-    A no-op when the bundle carries no identifier S2 can key on.
+    A no-op when the bundle carries no identifier S2 can key on, S2 has no such
+    paper, or the lookup fails (logged).
     """
 
     def __init__(self, *, api_key: str | None = None) -> None:
@@ -397,7 +398,13 @@ class SemanticScholarResolver:
 
     async def __call__(self, article_ids: ids.ArticleIds, http: _http.Http) -> ids.ArticleIds:
         """Return ``article_ids`` enriched from Semantic Scholar's external ids."""
-        data = await semantic_scholar.fetch_paper(article_ids, http=http, fields='externalIds', api_key=self._api_key)
+        try:
+            data = await semantic_scholar.fetch_paper(
+                article_ids, http=http, fields='externalIds', api_key=self._api_key
+            )
+        except _http.RecordLookupError:
+            logger.warning('Semantic Scholar lookup failed', exc_info=True)
+            return article_ids
         if data is None:
             return article_ids
         external = data.get('externalIds') or {}

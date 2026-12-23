@@ -101,8 +101,15 @@ async def _biorxiv_published(http: _http.Http, doi: str) -> str | None:
 
 
 async def _crossref_relations(http: _http.Http, doi: str) -> list[tuple[RelationType, str]]:
-    """Return ``(RelationType, doi)`` for Crossref ``has-preprint`` / ``is-preprint-of``."""
-    message = await crossref.fetch_work(doi, http=http)
+    """Return ``(RelationType, doi)`` for Crossref ``has-preprint`` / ``is-preprint-of``.
+
+    Empty when Crossref has no such work, and when the lookup fails (logged).
+    """
+    try:
+        message = await crossref.fetch_work(doi, http=http)
+    except _http.RecordLookupError:
+        logger.warning('Crossref lookup failed for %s', doi, exc_info=True)
+        return []
     if message is None:
         return []
     relation = message.get('relation', {})

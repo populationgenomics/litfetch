@@ -2,7 +2,9 @@
 
 The public vocabulary the source and resolver layers depend on -- the
 :class:`Http` request protocol and the :class:`Rate` politeness levels -- lives
-here, together with the retrying GET primitive (:func:`get`) they are built on.
+here, together with the retrying GET primitive (:func:`get`) they are built on
+and the record lookups (:func:`get_record`, :func:`get_json_object`) that keep
+"the upstream has no record" apart from "the lookup failed".
 Keeping these here (and not in :mod:`litfetch.sessions`) lets ``fetchers`` and
 ``resolvers`` depend on the protocol without importing the concrete
 :class:`~litfetch.sessions.Session`, which in turn imports them.
@@ -121,6 +123,102 @@ class Http(Protocol):
     ) -> httpx2.Response:
         """GET ``url``, paced per ``rate`` and retried per the session policy."""
         ...
+
+
+class RecordLookupError(Exception):
+    """A record lookup got no answer it can use.
+
+    A transport failure, a status other than 200 (after the session's retries),
+    or a 200 whose body is not a JSON object.  Distinct from "the upstream has no
+    record", which :func:`get_record` returns as ``None``.  A transport error or
+    a parse error is chained as ``__cause__``.
+    """
+
+
+async def _lookup_response(
+    http: Http,
+    url: str,
+    *,
+    params: Mapping[str, str | int] | None,
+    headers: Mapping[str, str] | None,
+    rate: Rate,
+    follow_redirects: bool,
+    context: str,
+) -> httpx2.Response:
+    """GET ``url`` on ``http``, raising :class:`RecordLookupError` on a transport failure."""
+    try:
+        return await http.get(url, params=params, headers=headers, rate=rate, follow_redirects=follow_redirects)
+    except httpx2.HTTPError as e:
+        raise RecordLookupError(f'{context}: transport failure') from e
+
+
+def _json_object(response: httpx2.Response, context: str) -> dict:
+    """Return a 200 response's JSON object, raising :class:`RecordLookupError` for anything else."""
+    if response.status_code != 200:
+        raise RecordLookupError(f'{context}: HTTP {response.status_code}')
+    try:
+        data = response.json()
+    except ValueError as e:
+        raise RecordLookupError(f'{context}: response is not JSON') from e
+    if not isinstance(data, dict):
+        raise RecordLookupError(f'{context}: response is a JSON {type(data).__name__}, not an object')
+    return data
+
+
+async def get_json_object(
+    http: Http,
+    url: str,
+    *,
+    params: Mapping[str, str | int] | None = None,
+    headers: Mapping[str, str] | None = None,
+    rate: Rate = Rate.DEFAULT,
+    follow_redirects: bool = False,
+    context: str,
+) -> dict:
+    """GET ``url`` and return the JSON object a 200 carries.
+
+    For an endpoint that answers every completed lookup with a 200 (a query
+    whose "no match" is an empty result).  ``context`` names the lookup in the
+    error message.
+
+    Raises:
+        RecordLookupError: On a transport failure, a status other than 200, or a
+            body that is not a JSON object.
+    """
+    response = await _lookup_response(
+        http, url, params=params, headers=headers, rate=rate, follow_redirects=follow_redirects, context=context
+    )
+    return _json_object(response, context)
+
+
+async def get_record(
+    http: Http,
+    url: str,
+    *,
+    params: Mapping[str, str | int] | None = None,
+    headers: Mapping[str, str] | None = None,
+    rate: Rate = Rate.DEFAULT,
+    follow_redirects: bool = False,
+    context: str,
+) -> dict | None:
+    """GET a record keyed by its URL: its JSON object, or ``None`` when the upstream has none.
+
+    For an endpoint that answers an unknown key with a 404.  ``context`` names
+    the lookup in the error message.
+
+    Returns:
+        The JSON object a 200 carries, or ``None`` on a 404.
+
+    Raises:
+        RecordLookupError: On a transport failure, a status other than 200 or
+            404, or a 200 whose body is not a JSON object.
+    """
+    response = await _lookup_response(
+        http, url, params=params, headers=headers, rate=rate, follow_redirects=follow_redirects, context=context
+    )
+    if response.status_code == 404:
+        return None
+    return _json_object(response, context)
 
 
 @dataclasses.dataclass(frozen=True)

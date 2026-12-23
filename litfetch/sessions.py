@@ -250,11 +250,16 @@ class Session:
             ListingError: If any source could not complete its listing; the
                 other sources' files are not returned on their own, since a
                 union missing one source's files is itself a partial listing.
+                Its ``source`` is the failed source's ``name``.
         """
         chosen = tuple(sources) if sources is not None else fetchers_.default_file_sources()
         found: list[artifacts.File] = []
         for source in chosen:
-            found.extend(await source.list_files(article_ids, credentials=credentials, http=self))
+            try:
+                found.extend(await source.list_files(article_ids, credentials=credentials, http=self))
+            except fetchers_.ListingError as e:
+                e.source = source.name
+                raise
         if kind is not None:
             found = [file for file in found if file.kind is kind]
         return tuple(found)
