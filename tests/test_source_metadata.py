@@ -333,7 +333,7 @@ async def test_resolve_access_handles_closed_record(patch_transport: conftest.In
 
 async def test_resolve_access_noop_without_doi() -> None:
     # No DOI: returns empty without any network call (no transport scripted).
-    assert await sessions.resolve_access(ids.ArticleIds(pmid='1')) == artifacts.SourceMetadata()
+    assert await sessions.resolve_access(ids.ArticleIds(pmid='1'), email=_EMAIL) == artifacts.SourceMetadata()
 
 
 async def test_resolve_access_empty_on_not_found(patch_transport: conftest.InstallTransport) -> None:
@@ -388,7 +388,14 @@ async def test_resolve_access_makes_no_request_without_an_email() -> None:
         assert await s.resolve_access(ids.ArticleIds(doi=_DOI)) == artifacts.SourceMetadata()
 
 
-async def test_resolve_access_empty_when_the_record_states_no_licence_or_status() -> None:
-    answer = httpx2.Response(200, json={'is_oa': False, 'best_oa_location': None})
+@pytest.mark.parametrize(
+    'record',
+    [
+        pytest.param({'is_oa': False, 'best_oa_location': None}, id='absent'),
+        pytest.param({'oa_status': '', 'best_oa_location': {'license': ''}}, id='empty-strings'),
+    ],
+)
+async def test_resolve_access_empty_when_the_record_states_no_licence_or_status(record: dict[str, object]) -> None:
+    answer = httpx2.Response(200, json=record)
     async with conftest.answering_session(answer) as s:
         assert await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL) == artifacts.SourceMetadata()

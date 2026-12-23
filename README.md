@@ -163,16 +163,16 @@ Read the licence from the fetched bytes, falling back to an access authority
 (Unpaywall) when the bytes carry none:
 
 ```python
-from litfetch import extract_source_metadata, resolve_access
+from litfetch import ArticleIds, extract_source_metadata, resolve_access
 
 meta = extract_source_metadata(blob)          # from the JATS/Elsevier bytes
 if meta.licence is None:
-    meta = await resolve_access(ArticleIds(doi='10.1016/j.cell.2020.01.001'))
+    meta = await resolve_access(ArticleIds(doi='10.1016/j.cell.2020.01.001'), email='you@example.org')
 ```
 
-`resolve_access` raises `AccessLookupError` when the Unpaywall lookup fails; an
-empty result means Unpaywall was not asked or states no terms (see
-[`resolve_access`](docs/api.md#resolve_access)).
+Unpaywall requires the `email`; without one, or without a DOI, it is not asked
+and the result is empty. `resolve_access` raises `AccessLookupError` when the
+lookup fails (see [`resolve_access`](docs/api.md#resolve_access)).
 
 ### Resolvers stand alone
 
@@ -198,11 +198,11 @@ Unpaywall for both licence and PDF) is fetched once:
 ```python
 from litfetch import ArticleIds, Session
 
-async with Session() as session:
-    for pmid in pmids:
+async with Session(contact='you@example.org') as session:
+    for doi in dois:
         async with session.scope() as s:
-            blob = await s.fetch_body(ArticleIds(pmid=pmid))
-            access = await s.resolve_access(ArticleIds(pmid=pmid))
+            files = await s.list_files(ArticleIds(doi=doi))
+            access = await s.resolve_access(ArticleIds(doi=doi))
 ```
 
 ## Extending

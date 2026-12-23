@@ -174,9 +174,9 @@ def _from_elsevier(content: bytes) -> artifacts.SourceMetadata:
 class AccessLookupError(Exception):
     """The access authority gave no answer about a paper.
 
-    The Unpaywall lookup failed -- a transport failure, an error status (after
-    the session's retries), or a record it cannot read -- so nothing is known
-    about the paper's licence or OA status.  An empty
+    The Unpaywall lookup failed -- a transport failure, a status other than 200
+    or 404 (after the session's retries), or a record it cannot read -- so
+    nothing is known about the paper's licence or OA status.  An empty
     :class:`~litfetch.artifacts.SourceMetadata` states something else: Unpaywall
     was not asked, or it answered and holds no record or no terms.  A throttled
     or unavailable Unpaywall may answer a later retry; an email it refuses fails
@@ -205,6 +205,7 @@ async def resolve_access(
 
     Raises:
         AccessLookupError: If the Unpaywall lookup fails.
+        ValueError: If ``article_ids.doi`` is not a valid DOI.
     """
     context = f'Unpaywall record for {article_ids.doi}'
     try:

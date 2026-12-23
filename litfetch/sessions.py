@@ -317,6 +317,7 @@ class Session:
 
         Raises:
             AccessLookupError: If the Unpaywall lookup fails.
+            ValueError: If ``article_ids.doi`` is not a valid DOI.
         """
         return await source_metadata.resolve_access(article_ids, http=self, email=email)
 
@@ -373,6 +374,7 @@ async def resolve_access(
 
     Raises:
         AccessLookupError: If the Unpaywall lookup fails.
+        ValueError: If ``article_ids.doi`` is not a valid DOI.
     """
     async with Session() as session:
         return await session.resolve_access(article_ids, email=email)
