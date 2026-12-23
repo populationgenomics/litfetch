@@ -6,10 +6,12 @@ from __future__ import annotations
 class UpstreamError(Exception):
     """An upstream gave no answer litfetch can act on.
 
-    The base of :class:`~litfetch.fetchers.ListingError` and
-    :class:`~litfetch.source_metadata.AccessLookupError`: a transport failure, a
-    status the operation does not take as an answer (after the session's
-    retries), or a response it cannot read, so nothing is known about what was
-    asked.  The underlying transport or parse error, if any, is chained as
-    ``__cause__``.
+    The base of :class:`~litfetch.fetchers.ListingError`,
+    :class:`~litfetch.source_metadata.AccessLookupError` and the error the
+    record lookups raise (:func:`litfetch.crossref.fetch_work`,
+    :func:`litfetch.unpaywall.fetch_record`,
+    :func:`litfetch.semantic_scholar.fetch_paper`): a transport failure, a status
+    the operation does not take as an answer (after the session's retries), or a
+    response it cannot read, so nothing is known about what was asked.  The
+    underlying transport or parse error, if any, is chained as ``__cause__``.
     """

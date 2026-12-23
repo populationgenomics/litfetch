@@ -47,7 +47,7 @@ async def fetch_paper(
         key on or S2 has no paper under that id (a 404).
 
     Raises:
-        _records.RecordLookupError: If the lookup fails: a transport error, any
+        litfetch.UpstreamError: If the lookup fails: a transport error, any
             other status (a 429 from the rate-limited public pool included), or
             an unreadable body.
     """

@@ -9,7 +9,7 @@ import httpx2
 import pytest
 
 import litfetch
-from litfetch import _http, artifacts, fetchers, ids, sessions
+from litfetch import _http, artifacts, crossref, fetchers, ids, semantic_scholar, sessions, unpaywall
 from tests import conftest
 
 _DOI = '10.1016/j.test.2024.01.001'
@@ -1502,3 +1502,24 @@ async def test_list_files_rejects_a_source_whose_kinds_is_not_a_frozenset_of_fil
 async def test_list_files_rejects_a_kind_that_is_not_a_file_kind() -> None:
     with pytest.raises(TypeError):
         await sessions.list_files(ids.ArticleIds(doi=_DOI), sources=(_OneFileSource(),), kind='body')  # type: ignore[arg-type]
+
+
+# --- The shared lookups: a failure is an UpstreamError ----------------------
+
+
+async def test_a_failed_crossref_work_lookup_is_an_upstream_error() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        with pytest.raises(litfetch.UpstreamError):
+            await crossref.fetch_work(_DOI, http=s)
+
+
+async def test_a_failed_unpaywall_record_lookup_is_an_upstream_error() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        with pytest.raises(litfetch.UpstreamError):
+            await unpaywall.fetch_record(ids.ArticleIds(doi=_DOI), http=s, email=_EMAIL)
+
+
+async def test_a_failed_semantic_scholar_paper_lookup_is_an_upstream_error() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        with pytest.raises(litfetch.UpstreamError):
+            await semantic_scholar.fetch_paper(ids.ArticleIds(doi=_DOI), http=s, fields='externalIds')

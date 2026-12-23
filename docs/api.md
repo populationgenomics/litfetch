@@ -563,7 +563,10 @@ class AccessLookupError(UpstreamError)
 
 `UpstreamError` is the base of the errors raised when an upstream gave no usable
 answer: `ListingError` from [`list_files`](#list_files) and `AccessLookupError`
-from [`resolve_access`](#resolve_access). Catch it to handle both alike.
+from [`resolve_access`](#resolve_access). Catch it to handle both alike. The
+record lookups those are built on (`litfetch.crossref.fetch_work`,
+`litfetch.unpaywall.fetch_record`, `litfetch.semantic_scholar.fetch_paper`)
+raise a subclass of it when called directly.
 
 ## Credentials
 

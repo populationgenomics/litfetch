@@ -35,7 +35,7 @@ async def fetch_record(
         Unpaywall has no record for the DOI (a 404).
 
     Raises:
-        _records.RecordLookupError: If the lookup fails: a transport error, any
+        litfetch.UpstreamError: If the lookup fails: a transport error, any
             other status (Unpaywall answers a missing or refused email, and an
             email over its rate limit, with a 422), or an unreadable body.
     """

@@ -18,14 +18,14 @@ from typing import TypeVar
 
 import httpx2
 
-from litfetch import _http
+from litfetch import _http, errors
 
 _T = TypeVar('_T')
 
 _REDIRECT_STATUS = frozenset({301, 302, 303, 307, 308})
 
 
-class RecordLookupError(Exception):
+class RecordLookupError(errors.UpstreamError):
     """A record lookup got no answer it can use.
 
     A transport failure, an error status (after the session's retries), or a
