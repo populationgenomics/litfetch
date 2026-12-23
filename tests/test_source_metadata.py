@@ -219,6 +219,33 @@ def test_jats_figure_licence_is_not_read_as_the_article_licence(article_permissi
     assert meta == artifacts.SourceMetadata(basis='artifact')
 
 
+def test_jats_licence_placed_directly_in_article_meta_is_read() -> None:
+    content = (
+        b'<article xmlns:xlink="http://www.w3.org/1999/xlink"><front><article-meta>'
+        b'<license xlink:href="https://creativecommons.org/licenses/by-nc/4.0/"/>'
+        b'</article-meta></front></article>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_article_inside_a_wrapping_root_is_read_from_its_article_meta() -> None:
+    content = _JATS_WITH_LICENCE.replace(b"<?xml version='1.0'?>\n", b'')
+    wrapped = b'<pmc-articleset>' + content + b'</pmc-articleset>'
+    meta = source_metadata.extract_source_metadata(_blob(wrapped, artifacts.JATS_XML))
+    assert meta.licence == 'https://creativecommons.org/licenses/by/4.0/'
+
+
+def test_jats_root_without_article_meta_is_searched_whole() -> None:
+    content = (
+        b'<book xmlns:xlink="http://www.w3.org/1999/xlink"><book-meta><permissions>'
+        b'<license xlink:href="https://creativecommons.org/licenses/by-nc/4.0/"/>'
+        b'</permissions></book-meta></book>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
 def test_jats_figure_licence_is_not_read_for_an_article_without_permissions() -> None:
     content = _MINIMAL_JATS.replace(b'<body/>', _FIGURE_WITH_LICENCE)
     meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))

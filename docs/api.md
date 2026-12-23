@@ -399,8 +399,10 @@ Elsevier `<openaccessUserLicense>` — with `basis='artifact'` (authoritative fo
 exactly those bytes). A JATS article is read from the `<permissions>` of its
 `<article-meta>`; a BITS `<book-part-wrapper>` (a Bookshelf book part) from the
 part's own `<book-part-meta>` first, then the book's `<book-meta>`, so the
-part's terms win over the book's. A `<permissions>` anywhere else (a figure's)
-states no terms for the article.
+part's terms win over the book's. A `<permissions>` anywhere else in such a
+document (a figure's) states no terms for it. A document with neither block
+(a BITS `<book>`, say) is searched whole, and its first `<license>` in document
+order is read.
 
 For JATS, `licence` is the URL the `<license>` states — its own `xlink:href`,
 else its first `<ali:license_ref>` not marked `specific-use="textmining"` (or
