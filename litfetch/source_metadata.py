@@ -22,7 +22,7 @@ from collections.abc import Iterable
 
 import defusedxml.ElementTree
 
-from litfetch import _http, _records, artifacts, ids, unpaywall
+from litfetch import _http, _records, artifacts, errors, ids, unpaywall
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +171,7 @@ def _from_elsevier(content: bytes) -> artifacts.SourceMetadata:
     return artifacts.SourceMetadata(licence=licence, access=access, basis='artifact')
 
 
-class AccessLookupError(Exception):
+class AccessLookupError(errors.UpstreamError):
     """The access authority gave no answer about a paper.
 
     The Unpaywall lookup failed -- a transport failure, a status other than 200

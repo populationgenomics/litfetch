@@ -1,0 +1,15 @@
+"""The base of the errors litfetch raises when an upstream gives no usable answer."""
+
+from __future__ import annotations
+
+
+class UpstreamError(Exception):
+    """An upstream gave no answer litfetch can act on.
+
+    The base of :class:`~litfetch.fetchers.ListingError` and
+    :class:`~litfetch.source_metadata.AccessLookupError`: a transport failure, a
+    status the operation does not take as an answer (after the session's
+    retries), or a response it cannot read, so nothing is known about what was
+    asked.  The underlying transport or parse error, if any, is chained as
+    ``__cause__``.
+    """

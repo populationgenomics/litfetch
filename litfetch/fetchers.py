@@ -49,7 +49,7 @@ from typing import Protocol
 import defusedxml.ElementTree
 import httpx2
 
-from litfetch import _doi, _http, _records, artifacts, crossref, ids, semantic_scholar, unpaywall
+from litfetch import _doi, _http, _records, artifacts, crossref, errors, ids, semantic_scholar, unpaywall
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ _S3_NS = '{http://s3.amazonaws.com/doc/2006-03-01/}'
 _PMC_OA_MAX_VERSION = 3
 
 
-class ListingError(Exception):
+class ListingError(errors.UpstreamError):
     """A file source could not enumerate the whole file-set.
 
     The source never gave a complete answer -- a transport failure, an error

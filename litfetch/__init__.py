@@ -32,6 +32,7 @@ from litfetch.artifacts import (
     FileKind,
     SourceMetadata,
 )
+from litfetch.errors import UpstreamError
 from litfetch.fetchers import (
     BiorxivFetcher,
     CrossrefFileSource,
@@ -90,6 +91,7 @@ __all__ = [
     'SpringerFetcher',
     'SpringerFileSource',
     'UnpaywallFileSource',
+    'UpstreamError',
     '__version__',
     'default_fetchers',
     'default_file_sources',

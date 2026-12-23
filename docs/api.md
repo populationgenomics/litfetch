@@ -553,6 +553,18 @@ class SourceMetadata:
     basis: str | None = None     # 'artifact' (from bytes) or 'unpaywall' (asserted)
 ```
 
+## Errors
+
+```python
+class UpstreamError(Exception)
+class ListingError(UpstreamError)        # .source: str | None
+class AccessLookupError(UpstreamError)
+```
+
+`UpstreamError` is the base of the errors raised when an upstream gave no usable
+answer: `ListingError` from [`list_files`](#list_files) and `AccessLookupError`
+from [`resolve_access`](#resolve_access). Catch it to handle both alike.
+
 ## Credentials
 
 `credentials` is a plain mapping of per-user keys, passed through to whichever

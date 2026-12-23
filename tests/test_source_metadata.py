@@ -399,3 +399,9 @@ async def test_resolve_access_empty_when_the_record_states_no_licence_or_status(
     answer = httpx2.Response(200, json=record)
     async with conftest.answering_session(answer) as s:
         assert await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL) == artifacts.SourceMetadata()
+
+
+async def test_a_failed_access_lookup_is_caught_as_an_upstream_error() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        with pytest.raises(litfetch.UpstreamError):
+            await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL)

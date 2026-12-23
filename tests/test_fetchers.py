@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 import httpx2
 import pytest
 
+import litfetch
 from litfetch import _http, artifacts, fetchers, ids, sessions
 from tests import conftest
 
@@ -1344,6 +1345,11 @@ async def test_elsevier_passes_over_a_text_xml_link_on_another_host(
 
 
 # --- ListingError.source ----------------------------------------------------
+
+
+async def test_a_failed_listing_is_caught_as_an_upstream_error() -> None:
+    with pytest.raises(litfetch.UpstreamError):
+        await _list_from(fetchers.CrossrefFileSource(), httpx2.Response(503))
 
 
 async def test_session_list_files_names_the_source_that_failed() -> None:
