@@ -149,9 +149,9 @@ Nothing is returned, not even the other sources' files, so a union missing that
 source's files is never mistaken for a complete one. A transport failure or a
 5xx may clear on a later retry; a refused request (a 403) or a response the
 source cannot read recurs until its cause is fixed. The error chains the
-underlying `httpx2` or XML error, when there is one, as `__cause__`. Unlike `fetch_body` and `fetch_file`, whose `None` lets a
-ladder move on, a listing has no next rung: the caller records what it returns
-as the file-set.
+underlying `httpx2` or XML error, when there is one, as `__cause__`. Unlike
+`fetch_body` and `fetch_file`, whose `None` lets a ladder move on, a listing has
+no next rung: the caller records what it returns as the file-set.
 
 Of the bundled sources only `PmcOaFetcher` raises it: on a transport failure or
 non-200 status on any page (after the session's retries), a page it cannot read
@@ -401,22 +401,26 @@ read from the part's own `<book-part-meta>` first, then the book's
 `<book-meta>`, so the part's terms win over the book's. For JATS, `licence` is
 the URL the `<license>` states — its own `xlink:href`, else an
 `<ali:license_ref>` not marked `specific-use="textmining"` (or `"tdm"`), else a
-text-mining `<ali:license_ref>`, else the Creative Commons deed its
-`<ext-link>`s name when they name one — and only when it states none, its
-`license-type` word, then its text. Any other `<ext-link>` (a permissions desk,
-a publisher's terms page) is prose, not a statement of the licence.
+text-mining `<ali:license_ref>`, else the Creative Commons licence its
+`<ext-link>`s name when they name one (the deed and its legal code are one
+licence; a deed beside a CC0 data waiver is two) — and only when it states none,
+its `license-type` word, then its text. Any other `<ext-link>` (a permissions
+desk, a publisher's terms page) is prose, not a statement of the licence.
 
 An `<ali:license_ref>` takes effect on its `start_date`, or from publication
 without one. The one read is the latest in force on `as_of` (default: today,
 UTC), so a licence that starts after an embargo is not reported before it
-starts. When `<permissions>` holds several `<license>` elements the first that
-states terms is read, except that one holding only a text-mining
-`<ali:license_ref>` is passed over for a later one.
+starts: while none of a `<license>`'s `<ali:license_ref>`s is in force its
+`<ext-link>`s are not read, and the text reported leaves the refs out. A
+`start_date` that is not an ISO date is logged and its ref passed over. When a
+`<permissions>` holds several `<license>` elements the first that states terms
+is read, except that one holding only a text-mining `<ali:license_ref>` is
+passed over for a sibling; a `<license>` elsewhere in the document (a figure's)
+never replaces it.
 
-A document that parses and states no licence
-returns `licence` and `access` `None` with `basis='artifact'`; the root element
-is not checked, so this holds for any well-formed XML under a JATS or Elsevier
-media type. An empty
+A document that parses and states no licence returns `licence` and `access`
+`None` with `basis='artifact'`; the root element is not checked, so this holds
+for any well-formed XML under a JATS or Elsevier media type. An empty
 `SourceMetadata` (all `None`) means the bytes were not read: a media type that
 carries no licence (e.g. PDF), or a body that does not parse. Synchronous — it
 parses bytes you already hold.
