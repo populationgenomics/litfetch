@@ -10,13 +10,7 @@ duplicate GET is served from cache rather than hitting Unpaywall twice.
 
 from __future__ import annotations
 
-import logging
-
-import httpx2
-
-from litfetch import _doi, _http, ids
-
-logger = logging.getLogger(__name__)
+from litfetch import _doi, _http, _records, ids
 
 _UNPAYWALL_BASE = 'https://api.unpaywall.org/v2'
 
@@ -37,22 +31,18 @@ async def fetch_record(
             when neither is set.
 
     Returns:
-        The parsed JSON record, or ``None`` when there is no DOI, no email, the
-        lookup fails, or Unpaywall has no record.
+        The parsed JSON record, or ``None`` when there is no DOI, no email, or
+        Unpaywall has no record for the DOI (a 404).
+
+    Raises:
+        _records.RecordLookupError: If the lookup fails: a transport error, any
+            other status (Unpaywall answers a missing or refused email, and an
+            email over its rate limit, with a 422), or an unreadable body.
     """
     email = email or http.contact
     if not article_ids.doi or not email:
         return None
     url = f'{_UNPAYWALL_BASE}/{_doi.encode_doi_path(article_ids.doi)}'
-    try:
-        resp = await http.get(url, params={'email': email})
-    except httpx2.HTTPError:
-        logger.exception('Unpaywall request failed for %s', article_ids.doi)
-        return None
-    if resp.status_code != 200:
-        return None
-    try:
-        return resp.json()
-    except ValueError:
-        logger.warning('Unpaywall returned a non-JSON response for %s', article_ids.doi)
-        return None
+    return await _records.get_record(
+        http, url, params={'email': email}, context=f'Unpaywall lookup for {article_ids.doi}'
+    )

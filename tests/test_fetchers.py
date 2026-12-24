@@ -794,6 +794,7 @@ class _OneFileSource:
     """A file source that always lists one PDF."""
 
     name = 'one_file'
+    kinds = frozenset({artifacts.FileKind.BODY})
 
     async def list_files(
         self,
@@ -1065,3 +1066,461 @@ async def test_springer_filesource_fetch_follows_openurl_redirect() -> None:
         blob = await fetchers.SpringerFileSource().fetch_file(ref, http=s)
     assert blob is not None
     assert blob.content == b'%PDF-1.7 springer'
+
+
+# --- Lookup-backed file sources: a failed lookup against no record ---------
+
+_LOOKUP_SOURCES = [
+    pytest.param(fetchers.UnpaywallFileSource, 'unpaywall', id='unpaywall'),
+    pytest.param(fetchers.SemanticScholarFileSource, 'semantic_scholar', id='semantic_scholar'),
+    pytest.param(fetchers.CrossrefFileSource, 'crossref_tdm', id='crossref_tdm'),
+    pytest.param(fetchers.SpringerFileSource, 'springer', id='springer'),
+]
+_LOOKUP_SOURCE_TYPES = [source.values[0] for source in _LOOKUP_SOURCES]
+_SourceType = type[fetchers.FileSource]
+
+
+async def _list_from(
+    source: fetchers.FileSource,
+    answer: httpx2.Response | type[httpx2.TransportError],
+    *,
+    kind: artifacts.FileKind | None = None,
+) -> tuple[artifacts.File, ...]:
+    """List ``_DOI``'s files from ``source`` alone, every request it makes getting ``answer``."""
+    async with conftest.answering_session(answer, contact=_EMAIL) as s:
+        return await s.list_files(
+            ids.ArticleIds(doi=_DOI), sources=(source,), kind=kind, credentials=_SPRINGER_META_CREDS
+        )
+
+
+@pytest.mark.parametrize(('source_type', 'name'), _LOOKUP_SOURCES)
+async def test_lookup_source_raises_on_a_transport_failure(source_type: _SourceType, name: str) -> None:
+    with pytest.raises(fetchers.ListingError) as raised:
+        await _list_from(source_type(), httpx2.ConnectError)
+    assert raised.value.source == name
+    assert isinstance(raised.value.__cause__, httpx2.ConnectError)
+
+
+@pytest.mark.parametrize(('source_type', 'name'), _LOOKUP_SOURCES)
+@pytest.mark.parametrize('status', [401, 422, 429, 503])
+async def test_lookup_source_raises_on_an_error_status(source_type: _SourceType, name: str, status: int) -> None:
+    with pytest.raises(fetchers.ListingError) as raised:
+        await _list_from(source_type(), httpx2.Response(status, json={'error': 'refused'}))
+    assert raised.value.source == name
+
+
+@pytest.mark.parametrize(('source_type', 'name'), _LOOKUP_SOURCES)
+async def test_lookup_source_raises_on_a_200_that_is_not_json(source_type: _SourceType, name: str) -> None:
+    with pytest.raises(fetchers.ListingError) as raised:
+        await _list_from(source_type(), httpx2.Response(200, content=b'<html>gateway page</html>'))
+    assert raised.value.source == name
+    assert isinstance(raised.value.__cause__, ValueError)
+
+
+@pytest.mark.parametrize('source_type', _LOOKUP_SOURCE_TYPES)
+async def test_lookup_source_raises_on_json_nested_too_deep_to_parse(source_type: _SourceType) -> None:
+    with pytest.raises(fetchers.ListingError):
+        await _list_from(source_type(), httpx2.Response(200, content=b'[' * 100_000))
+
+
+@pytest.mark.parametrize(
+    ('source_type', 'record'),
+    [
+        pytest.param(fetchers.UnpaywallFileSource, ['a', 'list'], id='unpaywall-body'),
+        pytest.param(fetchers.UnpaywallFileSource, {'best_oa_location': 'none'}, id='unpaywall-location'),
+        pytest.param(fetchers.UnpaywallFileSource, {'best_oa_location': {'url_for_pdf': 7}}, id='unpaywall-url'),
+        pytest.param(fetchers.SemanticScholarFileSource, ['a', 'list'], id='semantic_scholar-body'),
+        pytest.param(fetchers.SemanticScholarFileSource, {'openAccessPdf': 'none'}, id='semantic_scholar-pdf'),
+        pytest.param(fetchers.SemanticScholarFileSource, {'openAccessPdf': {'url': 7}}, id='semantic_scholar-url'),
+        pytest.param(fetchers.CrossrefFileSource, ['a', 'list'], id='crossref-body'),
+        pytest.param(fetchers.CrossrefFileSource, {'status': 'ok'}, id='crossref-no-message'),
+        pytest.param(fetchers.CrossrefFileSource, {'message': {'link': 'none'}}, id='crossref-links'),
+        pytest.param(fetchers.CrossrefFileSource, {'message': {'link': ['none']}}, id='crossref-link-entry'),
+        pytest.param(
+            fetchers.CrossrefFileSource,
+            {'message': {'link': [{'intended-application': 'text-mining', 'URL': {}}]}},
+            id='crossref-link-url',
+        ),
+        pytest.param(fetchers.SpringerFileSource, ['a', 'list'], id='springer-body'),
+        pytest.param(fetchers.SpringerFileSource, {'records': 'none'}, id='springer-records'),
+        pytest.param(fetchers.SpringerFileSource, {'records': ['none']}, id='springer-record'),
+        pytest.param(fetchers.SpringerFileSource, {'records': [{'url': 'none'}]}, id='springer-urls'),
+        pytest.param(
+            fetchers.SpringerFileSource,
+            {'records': [{'openaccess': True, 'url': [{'format': 'pdf', 'value': 'https://e/x.pdf'}]}]},
+            id='springer-openaccess',
+        ),
+    ],
+)
+async def test_lookup_source_raises_on_a_record_of_another_shape(
+    source_type: _SourceType, record: dict[str, object] | list[str]
+) -> None:
+    with pytest.raises(fetchers.ListingError):
+        await _list_from(source_type(), httpx2.Response(200, json=record))
+
+
+@pytest.mark.parametrize(
+    ('source_type', 'record'),
+    [
+        pytest.param(
+            fetchers.UnpaywallFileSource, {'best_oa_location': {'url_for_pdf': 'https://e/x.pdf'}}, id='unpaywall'
+        ),
+        pytest.param(
+            fetchers.SemanticScholarFileSource, {'openAccessPdf': {'url': 'https://e/x.pdf'}}, id='semantic_scholar'
+        ),
+        pytest.param(
+            fetchers.SpringerFileSource,
+            {'records': [{'openaccess': 'true', 'url': [{'format': 'pdf', 'value': 'https://e/x.pdf'}]}]},
+            id='springer',
+        ),
+    ],
+)
+async def test_lookup_source_raises_on_a_redirect_rather_than_follow_it(
+    source_type: _SourceType, record: dict[str, object]
+) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == 'moved.example':
+            return httpx2.Response(200, json=record)
+        return httpx2.Response(301, headers={'Location': 'https://moved.example/record'})
+
+    factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))  # noqa: E731
+    async with sessions.Session(client_factory=factory, contact=_EMAIL) as s:
+        with pytest.raises(fetchers.ListingError):
+            await s.list_files(ids.ArticleIds(doi=_DOI), sources=(source_type(),), credentials=_SPRINGER_META_CREDS)
+
+
+@pytest.mark.parametrize(
+    'source_type', [fetchers.UnpaywallFileSource, fetchers.SemanticScholarFileSource, fetchers.CrossrefFileSource]
+)
+async def test_lookup_source_lists_nothing_when_the_upstream_has_no_record(source_type: _SourceType) -> None:
+    assert await _list_from(source_type(), httpx2.Response(404, json={'error': 'not found'})) == ()
+
+
+async def test_springer_filesource_lists_nothing_when_no_record_matches() -> None:
+    answer = httpx2.Response(200, json={'result': [{'total': '0'}], 'records': []})
+    assert await _list_from(fetchers.SpringerFileSource(), answer) == ()
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        pytest.param({'status': 'Fail', 'message': 'quota exceeded'}, id='no-records'),
+        pytest.param({'result': [{'total': '0'}], 'records': None}, id='null-records'),
+    ],
+)
+async def test_springer_filesource_raises_on_an_answer_without_records(body: dict[str, object]) -> None:
+    with pytest.raises(fetchers.ListingError, match='records'):
+        await _list_from(fetchers.SpringerFileSource(), httpx2.Response(200, json=body))
+
+
+async def test_semantic_scholar_filesource_asks_for_a_pmcid_by_its_number() -> None:
+    paths = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.path)
+        return httpx2.Response(200, json={'openAccessPdf': {'url': 'https://host.example/paper.pdf'}})
+
+    factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))  # noqa: E731
+    async with sessions.Session(client_factory=factory) as s:
+        files = await s.list_files(ids.ArticleIds(pmcid='PMC5334499'), sources=(fetchers.SemanticScholarFileSource(),))
+    assert paths == ['/graph/v1/paper/PMCID:5334499']
+    assert [f.uri for f in files] == ['https://host.example/paper.pdf']
+
+
+async def test_springer_filesource_raises_on_a_404() -> None:
+    # The Meta endpoint is a query: no match is a 200 with no records, so a 404 is not "no record".
+    with pytest.raises(fetchers.ListingError):
+        await _list_from(fetchers.SpringerFileSource(), httpx2.Response(404))
+
+
+async def test_springer_filesource_ignores_the_shape_of_a_url_entry_that_is_not_the_pdf() -> None:
+    record = {
+        'openaccess': 'true',
+        'url': [{'format': 'html', 'value': {'not': 'a string'}}, {'format': 'pdf', 'value': _SPRINGER_PDF}],
+    }
+    files = await _list_from(fetchers.SpringerFileSource(), httpx2.Response(200, json={'records': [record]}))
+    assert [f.uri for f in files] == [_SPRINGER_PDF]
+
+
+async def test_crossref_ignores_the_shape_of_a_link_that_is_not_for_text_mining() -> None:
+    links = [
+        {'intended-application': 'similarity-checking', 'URL': {'not': 'a string'}},
+        {'intended-application': 'text-mining', 'URL': _TDM_PDF, 'content-type': 'application/pdf'},
+    ]
+    files = await _list_from(fetchers.CrossrefFileSource(), httpx2.Response(200, json={'message': {'link': links}}))
+    assert [f.uri for f in files] == [_TDM_PDF]
+
+
+async def test_s2_file_source_raises_on_a_failed_lookup_made_with_a_key() -> None:
+    async with conftest.answering_session(httpx2.Response(429)) as s:
+        with pytest.raises(fetchers.ListingError):
+            await s.list_files(
+                ids.ArticleIds(doi=_DOI),
+                sources=(fetchers.SemanticScholarFileSource(),),
+                credentials={'semantic_scholar_api_key': 'k'},
+            )
+
+
+# --- Crossref: an aliased DOI redirects to its primary record ---------------
+
+_PRIMARY_PATH = '/works/10.1016/j.test.2024.01.002'
+
+
+def _crossref_session(answers: Mapping[tuple[str, str], httpx2.Response], seen: list[str]) -> sessions.Session:
+    """A Session answering each ``(host, path)`` in ``answers`` and recording every URL requested in ``seen``."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(str(request.url))
+        return answers[(request.url.host, request.url.path)]
+
+    transport = httpx2.MockTransport(handler)
+    return sessions.Session(client_factory=lambda: httpx2.AsyncClient(transport=transport), contact=_EMAIL)
+
+
+async def test_crossref_follows_an_aliased_doi_to_its_primary_record() -> None:
+    seen: list[str] = []
+    answers = {
+        ('api.crossref.org', _CROSSREF_PATH): httpx2.Response(301, headers={'Location': _PRIMARY_PATH}),
+        ('api.crossref.org', _PRIMARY_PATH): _crossref_tdm_links(),
+    }
+    async with _crossref_session(answers, seen) as s:
+        files = await s.list_files(ids.ArticleIds(doi=_DOI), sources=(fetchers.CrossrefFileSource(),))
+    assert [f.uri for f in files] == [_TDM_PDF, _TDM_XML]
+    assert seen == [
+        f'https://api.crossref.org{_CROSSREF_PATH}?mailto=test%40example.org',
+        f'https://api.crossref.org{_PRIMARY_PATH}?mailto=test%40example.org',
+    ]
+
+
+async def test_crossref_lists_nothing_when_an_alias_leads_to_no_record() -> None:
+    answers = {
+        ('api.crossref.org', _CROSSREF_PATH): httpx2.Response(301, headers={'Location': _PRIMARY_PATH}),
+        ('api.crossref.org', _PRIMARY_PATH): httpx2.Response(404),
+    }
+    async with _crossref_session(answers, []) as s:
+        assert await s.list_files(ids.ArticleIds(doi=_DOI), sources=(fetchers.CrossrefFileSource(),)) == ()
+
+
+@pytest.mark.parametrize(
+    'location',
+    [
+        pytest.param('https://elsewhere.example/works/10.1016/j.test.2024.01.002', id='another-host'),
+        pytest.param('http://api.crossref.org/works/10.1016/j.test.2024.01.002', id='plain-http'),
+        pytest.param('/members/78', id='outside-works'),
+        pytest.param('https://api.crossref.org/works/../members/78', id='dot-segment'),
+        pytest.param('https://api.crossref.org/works/%2e%2e/members/78', id='encoded-dot-segment'),
+        pytest.param('/works/', id='the-works-list'),
+    ],
+)
+async def test_crossref_raises_on_a_redirect_that_leaves_the_works_api(location: str) -> None:
+    seen: list[str] = []
+    answers = {('api.crossref.org', _CROSSREF_PATH): httpx2.Response(301, headers={'Location': location})}
+    async with _crossref_session(answers, seen) as s:
+        with pytest.raises(fetchers.ListingError):
+            await s.list_files(ids.ArticleIds(doi=_DOI), sources=(fetchers.CrossrefFileSource(),))
+    assert seen == [f'https://api.crossref.org{_CROSSREF_PATH}?mailto=test%40example.org']
+
+
+async def test_crossref_raises_on_a_record_that_is_not_a_work() -> None:
+    answer = httpx2.Response(200, json={'message-type': 'work-list', 'message': {'items': []}})
+    with pytest.raises(fetchers.ListingError):
+        await _list_from(fetchers.CrossrefFileSource(), answer)
+
+
+async def test_crossref_raises_on_a_second_redirect() -> None:
+    answers = {
+        ('api.crossref.org', _CROSSREF_PATH): httpx2.Response(301, headers={'Location': _PRIMARY_PATH}),
+        ('api.crossref.org', _PRIMARY_PATH): httpx2.Response(301, headers={'Location': _CROSSREF_PATH}),
+    }
+    async with _crossref_session(answers, []) as s:
+        with pytest.raises(fetchers.ListingError):
+            await s.list_files(ids.ArticleIds(doi=_DOI), sources=(fetchers.CrossrefFileSource(),))
+
+
+@pytest.mark.parametrize(
+    'answer',
+    [
+        pytest.param(httpx2.Response(503), id='503'),
+        pytest.param(httpx2.ConnectError, id='transport'),
+        pytest.param(httpx2.Response(200, json={'message': {'link': ['none']}}), id='another-shape'),
+    ],
+)
+async def test_elsevier_declines_when_the_crossref_lookup_fails(
+    answer: httpx2.Response | type[httpx2.TransportError],
+) -> None:
+    async with conftest.answering_session(answer) as s:
+        blob = await fetchers.ElsevierFetcher().fetch(ids.ArticleIds(doi=_DOI), credentials=_ELS_CREDS, http=s)
+    assert blob is None
+
+
+async def test_elsevier_passes_over_a_text_xml_link_on_another_host(
+    patch_transport: conftest.InstallTransport,
+) -> None:
+    links = [
+        {'URL': 'https://publisher.example/article.xml', 'content-type': 'text/xml'},
+        {'URL': _ELS_LINK, 'content-type': 'text/xml'},
+    ]
+    transport = patch_transport(
+        {
+            f'GET {_CROSSREF_PATH}': [httpx2.Response(200, json={'message-type': 'work', 'message': {'link': links}})],
+            f'GET {_ELS_FETCH_PATH}': [httpx2.Response(200, content=_ELS_FULL_TEXT)],
+        }
+    )
+    blob = await _fetch(fetchers.ElsevierFetcher(), ids.ArticleIds(doi=_DOI), credentials=_ELS_CREDS)
+    assert blob is not None
+    assert [c[0] for c in transport.calls] == [f'GET {_CROSSREF_PATH}', f'GET {_ELS_FETCH_PATH}']
+
+
+# --- ListingError.source ----------------------------------------------------
+
+
+async def test_session_list_files_names_the_source_that_failed() -> None:
+    async with _paged_bucket({None: _PAGE_1, 'page-2-token': httpx2.Response(503)}) as s:
+        with pytest.raises(fetchers.ListingError) as raised:
+            await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(_OneFileSource(), fetchers.PmcOaFetcher()))
+    assert raised.value.source == 'pmc_oa_s3'
+
+
+async def test_one_shot_list_files_names_the_source_that_failed(patch_transport: conftest.InstallTransport) -> None:
+    patch_transport({f'GET {_CROSSREF_PATH}': [httpx2.Response(403)]})
+    with pytest.raises(fetchers.ListingError) as raised:
+        await sessions.list_files(ids.ArticleIds(doi=_DOI), sources=(fetchers.CrossrefFileSource(),))
+    assert raised.value.source == 'crossref_tdm'
+
+
+async def test_a_source_called_directly_raises_without_a_source_name() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        with pytest.raises(fetchers.ListingError) as raised:
+            await fetchers.CrossrefFileSource().list_files(ids.ArticleIds(doi=_DOI), http=s)
+    assert raised.value.source is None
+
+
+async def test_relisting_in_a_scope_without_the_failed_source_reuses_the_answers_already_given() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request.url.host)
+        if request.url.host == 'api.crossref.org':
+            return _crossref_tdm_links()
+        return httpx2.Response(429)
+
+    transport = httpx2.MockTransport(handler)
+    chosen = (fetchers.CrossrefFileSource(), fetchers.SemanticScholarFileSource())
+    session = sessions.Session(
+        client_factory=lambda: httpx2.AsyncClient(transport=transport), retry=_http.RetryPolicy(max_attempts=1)
+    )
+    async with session, session.scope() as s:
+        with pytest.raises(fetchers.ListingError) as raised:
+            await s.list_files(ids.ArticleIds(doi=_DOI), sources=chosen)
+        remaining = [source for source in chosen if source.name != raised.value.source]
+        files = await s.list_files(ids.ArticleIds(doi=_DOI), sources=remaining)
+    assert raised.value.source == 'semantic_scholar'
+    assert [f.uri for f in files] == [_TDM_PDF, _TDM_XML]
+    assert seen == ['api.crossref.org', 'api.semanticscholar.org']
+
+
+# --- kind: only the sources that can list it are asked ---------------------
+
+
+@pytest.mark.parametrize('source_type', _LOOKUP_SOURCE_TYPES)
+async def test_supplementary_listing_does_not_ask_a_body_only_source(source_type: _SourceType) -> None:
+    files = await _list_from(source_type(), httpx2.Response(503), kind=artifacts.FileKind.SUPPLEMENTARY)
+    assert files == ()
+
+
+async def test_supplementary_listing_with_default_sources_asks_the_pmc_bucket_alone() -> None:
+    hosts = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        hosts.append(request.url.host)
+        if request.url.host == 'pmc-oa-opendata.s3.amazonaws.com':
+            return _s3_page(['PMC9.1/PMC9.1.xml', 'PMC9.1/data.csv'])
+        return httpx2.Response(503)
+
+    factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))  # noqa: E731
+    async with sessions.Session(client_factory=factory, retry=_http.RetryPolicy(max_attempts=1), contact=_EMAIL) as s:
+        files = await s.list_files(
+            ids.ArticleIds(pmcid='PMC9', doi=_DOI),
+            kind=artifacts.FileKind.SUPPLEMENTARY,
+            credentials=_SPRINGER_META_CREDS,
+        )
+    assert [f.filename for f in files] == ['data.csv']
+    assert hosts == ['pmc-oa-opendata.s3.amazonaws.com']
+
+
+async def test_body_listing_fails_when_a_body_source_fails() -> None:
+    chosen = (_OneFileSource(), fetchers.SemanticScholarFileSource())
+    async with conftest.answering_session(httpx2.Response(429)) as s:
+        with pytest.raises(fetchers.ListingError) as raised:
+            await s.list_files(ids.ArticleIds(doi=_DOI), sources=chosen, kind=artifacts.FileKind.BODY)
+    assert raised.value.source == 'semantic_scholar'
+
+
+class _FailingSupplementarySource(_OneFileSource):
+    """A file source that declares supplementary files only, and cannot complete a listing."""
+
+    name = 'failing_supplementary'
+    kinds = frozenset({artifacts.FileKind.SUPPLEMENTARY})
+
+    async def list_files(
+        self,
+        article_ids: ids.ArticleIds,
+        *,
+        credentials: Mapping[str, object] | None = None,
+        http: _http.Http,
+    ) -> tuple[artifacts.File, ...]:
+        del article_ids, credentials, http
+        raise fetchers.ListingError('the supplementary listing failed')
+
+
+async def test_body_listing_does_not_ask_a_supplementary_only_source() -> None:
+    chosen = (_OneFileSource(), _FailingSupplementarySource())
+    files = await sessions.list_files(ids.ArticleIds(doi=_DOI), sources=chosen, kind=artifacts.FileKind.BODY)
+    assert [f.source for f in files] == ['one_file']
+
+
+class _UndeclaredKindSource(_OneFileSource):
+    """A file source that declares supplementary files only, and lists a body file."""
+
+    name = 'undeclared_kind'
+    kinds = frozenset({artifacts.FileKind.SUPPLEMENTARY})
+
+
+async def test_list_files_rejects_a_file_of_a_kind_its_source_does_not_declare() -> None:
+    with pytest.raises(ValueError, match='undeclared_kind'):
+        await sessions.list_files(ids.ArticleIds(doi=_DOI), sources=(_UndeclaredKindSource(),))
+
+
+class _KindsAsTupleSource(_OneFileSource):
+    name = 'kinds_as_tuple'
+    kinds = (artifacts.FileKind.BODY,)  # type: ignore[assignment]
+
+
+class _KindsAsStringsSource(_OneFileSource):
+    name = 'kinds_as_strings'
+    kinds = frozenset({'body'})  # type: ignore[assignment]
+
+
+class _NoKindsSource:
+    name = 'no_kinds'
+
+
+@pytest.mark.parametrize(
+    'source',
+    [
+        pytest.param(_KindsAsTupleSource(), id='a-tuple'),
+        pytest.param(_KindsAsStringsSource(), id='strings'),
+        pytest.param(_NoKindsSource(), id='absent'),
+    ],
+)
+@pytest.mark.parametrize('kind', [None, artifacts.FileKind.BODY])
+async def test_list_files_rejects_a_source_whose_kinds_is_not_a_frozenset_of_file_kinds(
+    source: fetchers.FileSource, kind: artifacts.FileKind | None
+) -> None:
+    with pytest.raises(TypeError, match=source.name):
+        await sessions.list_files(ids.ArticleIds(doi=_DOI), sources=(source,), kind=kind)
+
+
+async def test_list_files_rejects_a_kind_that_is_not_a_file_kind() -> None:
+    with pytest.raises(TypeError):
+        await sessions.list_files(ids.ArticleIds(doi=_DOI), sources=(_OneFileSource(),), kind='body')  # type: ignore[arg-type]

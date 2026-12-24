@@ -141,27 +141,67 @@ async def list_files(         # also Session.list_files(self, ...)
 ```
 
 Enumerate the file-set across **all** `sources` (a union, not first-wins).
-`kind` optionally filters to `BODY` or `SUPPLEMENTARY`. `sources` defaults to
+`kind` optionally keeps only `BODY` or only `SUPPLEMENTARY` files; a source
+whose `kinds` excludes it is not asked, so `kind=FileKind.SUPPLEMENTARY` asks
+`PmcOaFetcher` alone of the default sources. `sources` defaults to
 [`default_file_sources()`](#default_file_sources).
 
-Raises `ListingError` when a source reports that it cannot complete its listing.
-Nothing is returned, not even the other sources' files, so a union missing that
-source's files is never mistaken for a complete one. A transport failure or a
-5xx may clear on a later retry; a refused request (a 403) or a response the
-source cannot read recurs until its cause is fixed. The error chains the
-underlying `httpx2` or XML error, when there is one, as `__cause__`. Unlike
-`fetch_body` and `fetch_file`, whose `None` lets a ladder move on, a listing has
-no next rung: the caller records what it returns as the file-set.
+Raises `ListingError` when a source cannot complete its listing. Nothing is
+returned, not even the other sources' files, so a union missing that source's
+files is never mistaken for a complete one. Unlike `fetch_body` and
+`fetch_file`, whose `None` lets a ladder move on, a listing has no next rung:
+the caller records what it returns as the file-set.
 
-Of the bundled sources only `PmcOaFetcher` raises it: on a transport failure or
-non-200 status on any page (after the session's retries), a page it cannot read
-in full, or a continuation token that repeats. `UnpaywallFileSource`,
-`SemanticScholarFileSource`, `CrossrefFileSource` and `SpringerFileSource` each
-make one lookup and report a failed lookup as no files, so their part of the
-union can be missing after a failure. An empty tuple means no source listed a
-file: a source is not asked when `article_ids` lacks the identifier it needs (no
-`pmcid` for `PmcOaFetcher`), and those four also list nothing when their lookup
-fails.
+Every bundled source raises it:
+
+- `PmcOaFetcher`: a transport failure or non-200 status on any page (after the
+  session's retries), a page it cannot read in full, or a continuation token
+  that repeats.
+- `UnpaywallFileSource`, `SemanticScholarFileSource`, `CrossrefFileSource`,
+  `SpringerFileSource`: each makes one lookup, and raises on a transport
+  failure, an error status (after the session's retries), a redirect or a 200
+  it cannot read. "The upstream has no record of the article" is not a failure
+  and lists nothing: a 404 from Unpaywall, Semantic Scholar or Crossref, and a
+  200 whose `records` is empty from Springer (a 200 without `records` is a
+  failure). One redirect is followed:
+  Crossref's from an aliased DOI to its primary record.
+
+So a listing fails while any one source that makes a request is failing. A
+throttled or unavailable upstream may answer a later retry; the keyless Semantic
+Scholar endpoint draws on a rate-limited pool shared by every keyless caller,
+and a `semantic_scholar_api_key` takes a caller out of it. A contact or
+credential the upstream refuses fails every listing until it is corrected:
+Springer answers a bad key with a 401, Unpaywall a missing or placeholder email
+with a 422, which it also sends to an email over its rate limit. Inside a
+[`scope`](#sessionscope) a 4xx other than 429 is cached, so that answer stands
+until the scope ends.
+
+`ListingError.source` is the `name` of the source that failed (`None` when a
+source's own `list_files` is called directly), and the underlying transport or
+parse error, when there is one, is chained as `__cause__`. To record a file-set
+without the sources that fail, list again without each; inside a
+[`scope`](#sessionscope) the sources that answered are served from the cache:
+
+```python
+sources = list(default_file_sources())
+lacking = []  # names of the sources the recorded file-set is missing
+async with session.scope() as s:
+    while True:
+        try:
+            files = await s.list_files(ids, sources=sources)
+            break
+        except ListingError as e:
+            lacking.append(e.source)
+            sources = [src for src in sources if src.name != e.source]
+```
+
+An empty tuple means every source asked completed its listing and none listed a
+file of the `kind` asked for. A source makes no request and lists nothing when
+it lacks what the request needs: an identifier in `article_ids` (no `pmcid` for
+`PmcOaFetcher`), a contact for `UnpaywallFileSource`, a `springer_meta_api_key`
+for `SpringerFileSource`. That is not an error, so a file-set recorded without
+a contact or without the Springer key holds nothing from that source and
+nothing says so: configure both to have those sources asked.
 
 ### `fetch_file`
 
@@ -182,6 +222,7 @@ Download one `File`'s bytes, routing to the source whose `name` matches
 ```python
 class FileSource(Protocol):
     name: str
+    kinds: frozenset[FileKind]
 
     async def list_files(
         self,
@@ -200,10 +241,14 @@ class FileSource(Protocol):
     ) -> Blob | None
 ```
 
-A `list_files` reports a listing it could not complete by raising
-[`ListingError`](#errors), never by returning the files gathered before the
-failure. Of the bundled sources only `PmcOaFetcher` does; see
-[`list_files`](#list_files).
+A `list_files` that cannot complete its listing raises `ListingError` rather
+than return the files gathered before the failure, or none. An empty tuple
+states that the source found no file: its upstream holds none for the article,
+or the source did not ask for want of an identifier, contact or credential.
+`kinds` names every
+`FileKind` the source can list and is required: `Session.list_files` raises
+`TypeError` for a source whose `kinds` is not a frozenset of `FileKind`, and
+`ValueError` for a listed file of a kind its source does not declare.
 
 ### Bundled file sources
 
@@ -211,7 +256,7 @@ failure. Of the bundled sources only `PmcOaFetcher` does; see
 | --- | --- | --- | --- |
 | `PmcOaFetcher()` | `pmc_oa_s3` | `pmcid` | JATS/PDF body renditions + supplementary material |
 | `UnpaywallFileSource(*, email=None)` | `unpaywall` | `doi` + a contact | the best-OA-location PDF as a `BODY` `application/pdf` `File` |
-| `SemanticScholarFileSource()` | `semantic_scholar` | any id | the `openAccessPdf` URL as a `BODY` `application/pdf` `File` |
+| `SemanticScholarFileSource()` | `semantic_scholar` | `doi`, `pmid` or `pmcid` | the `openAccessPdf` URL as a `BODY` `application/pdf` `File` |
 | `CrossrefFileSource()` | `crossref_tdm` | `doi` | text-mining `link[]` (PDF + XML) as `BODY` renditions, `media_type` from `content-type` |
 | `SpringerFileSource()` | `springer` | `doi` + `springer_meta_api_key` | the Springer openURL PDF as a `BODY` `application/pdf` `File` |
 
@@ -240,8 +285,9 @@ def default_file_sources() -> tuple[FileSource, ...]
 ```
 
 The sources `list_files`/`fetch_file` query by default: `PmcOaFetcher`,
-`UnpaywallFileSource`, `SemanticScholarFileSource`, and `CrossrefFileSource`. A
-source with no usable identifier is a no-op.
+`UnpaywallFileSource`, `SemanticScholarFileSource`, `CrossrefFileSource` and
+`SpringerFileSource`. A source with no usable identifier, contact or credential
+makes no request and lists nothing.
 
 ## Resolvers
 
@@ -457,7 +503,8 @@ async def related_ids(        # also Session.related_ids(self, ...)
 Find preprint/published counterparts, keyed on the DOI: follows bioRxiv/medRxiv
 preprints to their published version (details API) and consults Crossref
 relations bidirectionally. Each hit is a single-DOI `ArticleIds` tagged with its
-`RelationType`. Empty when there is no DOI or nothing links.
+`RelationType`. Empty when there is no DOI or nothing links; a lookup that fails
+contributes nothing.
 
 ### `Related`
 
@@ -525,12 +572,13 @@ class SourceMetadata:
 ## Errors
 
 ```python
-class ListingError(Exception)
+class ListingError(Exception)        # .source: str | None
 ```
 
 Raised by [`list_files`](#list_files) when a source could not enumerate the
-whole file-set, so nothing is known about which files exist. The underlying
-`httpx2` or XML error, when there is one, is chained as `__cause__`.
+whole file-set, so nothing is known about which files exist. `source` is the
+`name` of the source that failed. The underlying transport or parse error, when
+there is one, is chained as `__cause__`.
 
 ## Credentials
 

@@ -108,6 +108,33 @@ async def test_s2_resolver_noop_without_any_id() -> None:
     assert await resolvers.SemanticScholarResolver()(ids.ArticleIds(), _NoHttp()) == ids.ArticleIds()
 
 
+@pytest.mark.parametrize(
+    'answer', [httpx2.Response(429), httpx2.Response(404), httpx2.ConnectError], ids=['429', '404', 'transport']
+)
+async def test_s2_resolver_returns_the_bundle_unchanged_without_a_record(
+    answer: httpx2.Response | type[httpx2.TransportError],
+) -> None:
+    async with conftest.answering_session(answer) as s:
+        result = await resolvers.SemanticScholarResolver()(ids.ArticleIds(pmid='9'), s)
+    assert result == ids.ArticleIds(pmid='9')
+
+
+@pytest.mark.parametrize(
+    'record',
+    [
+        pytest.param({'externalIds': ['none']}, id='ids-not-an-object'),
+        pytest.param({'externalIds': {'PubMed': True}}, id='pmid-a-boolean'),
+    ],
+)
+async def test_s2_resolver_returns_the_bundle_unchanged_when_the_record_is_of_another_shape(
+    record: dict[str, object],
+) -> None:
+    answer = httpx2.Response(200, json=record)
+    async with conftest.answering_session(answer) as s:
+        result = await resolvers.SemanticScholarResolver()(ids.ArticleIds(doi=_DOI), s)
+    assert result == ids.ArticleIds(doi=_DOI)
+
+
 # --- chain ---------------------------------------------------------------
 
 

@@ -20,9 +20,7 @@ import enum
 import logging
 from typing import NamedTuple
 
-import httpx2
-
-from litfetch import _doi, _http, crossref, ids
+from litfetch import _doi, _http, _records, crossref, ids
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +54,8 @@ async def related_ids(article_ids: ids.ArticleIds, *, http: _http.Http) -> tuple
 
     Returns each related work as a single-DOI :class:`~litfetch.ids.ArticleIds`
     tagged with its :class:`RelationType`; empty when there is no DOI or nothing
-    links.  A preprint DOI is followed to its published version via the bioRxiv
+    links, and a lookup that fails (logged) contributes nothing.  A preprint DOI
+    is followed to its published version via the bioRxiv
     details API; Crossref relations are consulted in either direction.
     """
     doi = article_ids.doi
@@ -78,37 +77,40 @@ async def related_ids(article_ids: ids.ArticleIds, *, http: _http.Http) -> tuple
 
 
 async def _biorxiv_published(http: _http.Http, doi: str) -> str | None:
-    """Return the published DOI bioRxiv/medRxiv records for preprint ``doi``."""
+    """Return the published DOI bioRxiv/medRxiv records for preprint ``doi``; a lookup that fails is logged."""
     for server in _BIORXIV_SERVERS:
         url = f'{_BIORXIV_DETAILS_BASE}/{server}/{_doi.encode_doi_path(doi)}'
+        context = f'{server} details for {doi}'
         try:
-            resp = await http.get(url)
-        except httpx2.HTTPError:
-            logger.exception('bioRxiv details lookup failed for %s', url)
+            details = await _records.get_json_object(http, url, context=context)
+            collection = _records.objects(details, 'collection', context)
+            published = _records.field(collection[-1], 'published', str, context) if collection else None
+        except _records.RecordLookupError as e:
+            logger.warning('Published version not found: %s', e)
             continue
-        if resp.status_code != 200:
-            continue
-        try:
-            collection = resp.json().get('collection') or []
-        except ValueError:
-            logger.warning('bioRxiv details returned a non-JSON response for %s', url)
-            continue
-        if collection:
-            published = collection[-1].get('published')
-            if published and published != 'NA':
-                return published
+        if published and published != 'NA':
+            return published
     return None
 
 
 async def _crossref_relations(http: _http.Http, doi: str) -> list[tuple[RelationType, str]]:
-    """Return ``(RelationType, doi)`` for Crossref ``has-preprint`` / ``is-preprint-of``."""
-    message = await crossref.fetch_work(doi, http=http)
-    if message is None:
-        return []
-    relation = message.get('relation', {})
+    """Return ``(RelationType, doi)`` for Crossref ``has-preprint`` / ``is-preprint-of``.
+
+    Empty when Crossref has no such work, and when the lookup fails (logged).
+    """
+    context = f'Crossref work {doi}'
     out: list[tuple[RelationType, str]] = []
-    for key, kind in (('has-preprint', RelationType.PREPRINT), ('is-preprint-of', RelationType.PUBLISHED)):
-        for entry in relation.get(key, []) or []:
-            if entry.get('id') and entry.get('id-type') == 'doi':
-                out.append((kind, entry['id']))
+    try:
+        message = await crossref.fetch_work(doi, http=http)
+        relation = _records.field(message, 'relation', dict, context) if message else None
+        if not relation:
+            return []
+        for key, kind in (('has-preprint', RelationType.PREPRINT), ('is-preprint-of', RelationType.PUBLISHED)):
+            for entry in _records.objects(relation, key, context):
+                linked = _records.field(entry, 'id', str, context)
+                if linked and _records.field(entry, 'id-type', str, context) == 'doi':
+                    out.append((kind, linked))
+    except _records.RecordLookupError as e:
+        logger.warning('Relations not found: %s', e)
+        return []
     return out

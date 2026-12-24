@@ -31,7 +31,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
 import httpx2
 
-from litfetch import _http, ids, semantic_scholar
+from litfetch import _http, _records, ids, semantic_scholar
 
 logger = logging.getLogger(__name__)
 
@@ -389,7 +389,8 @@ class SemanticScholarResolver:
 
     One lookup returns DOI / PubMed / PubMedCentral / arXiv ids for the paper.
     ``api_key`` is optional (the public endpoint is rate-limited but keyless).
-    A no-op when the bundle carries no identifier S2 can key on.
+    A no-op when the bundle carries no identifier S2 can key on, S2 has no such
+    paper, or the lookup fails (logged).
     """
 
     def __init__(self, *, api_key: str | None = None) -> None:
@@ -397,15 +398,25 @@ class SemanticScholarResolver:
 
     async def __call__(self, article_ids: ids.ArticleIds, http: _http.Http) -> ids.ArticleIds:
         """Return ``article_ids`` enriched from Semantic Scholar's external ids."""
-        data = await semantic_scholar.fetch_paper(article_ids, http=http, fields='externalIds', api_key=self._api_key)
-        if data is None:
+        context = f'Semantic Scholar record for {semantic_scholar.paper_id(article_ids)}'
+        try:
+            data = await semantic_scholar.fetch_paper(
+                article_ids, http=http, fields='externalIds', api_key=self._api_key
+            )
+            external = _records.field(data, 'externalIds', dict, context) if data else None
+            if not external:
+                return article_ids
+            pubmed = _records.field(external, 'PubMed', (str, int), context)
+            pmcid = _records.field(external, 'PubMedCentral', str, context)
+            doi = _records.field(external, 'DOI', str, context)
+        except _records.RecordLookupError as e:
+            logger.warning('Identifiers not resolved: %s', e)
             return article_ids
-        external = data.get('externalIds') or {}
         return article_ids.merge(
             ids.ArticleIds(
-                pmid=(str(external['PubMed']) if external.get('PubMed') else None),
-                pmcid=_pmcid_with_prefix(external.get('PubMedCentral')),
-                doi=external.get('DOI') or None,
+                pmid=str(pubmed) if pubmed else None,
+                pmcid=_pmcid_with_prefix(pmcid),
+                doi=doi or None,
             )
         )
 

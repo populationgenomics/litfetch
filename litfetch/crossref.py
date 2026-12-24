@@ -10,19 +10,13 @@ text-mining ``link[]`` renditions.  All go through :func:`fetch_work`; inside a
 
 from __future__ import annotations
 
-import logging
-
-import httpx2
-
-from litfetch import _doi, _http
-
-logger = logging.getLogger(__name__)
+from litfetch import _doi, _http, _records
 
 _CROSSREF_BASE = 'https://api.crossref.org/works'
 
 
 async def fetch_work(doi: str, *, http: _http.Http, mailto: str | None = None) -> dict | None:
-    """Return the Crossref ``message`` object for ``doi``, or ``None``.
+    """Return the Crossref ``message`` object for ``doi``, or ``None`` when Crossref has no such work.
 
     Args:
         doi: The DOI to look up.
@@ -32,20 +26,30 @@ async def fetch_work(doi: str, *, http: _http.Http, mailto: str | None = None) -
             polite pool) when neither is set.
 
     Returns:
-        The parsed ``message`` object, or ``None`` when the lookup fails or the
-        response is not JSON.
+        The parsed ``message`` object, or ``None`` when Crossref has no work
+        under the DOI (a 404).
+
+    Raises:
+        _records.RecordLookupError: If the lookup fails: a transport error, any
+            other status, or a body that is not a JSON object holding a
+            ``message`` object.
     """
     mailto = mailto or http.contact
     params = {'mailto': mailto} if mailto else {}
-    try:
-        resp = await http.get(f'{_CROSSREF_BASE}/{_doi.encode_doi_path(doi)}', params=params)
-    except httpx2.HTTPError:
-        logger.exception('Crossref lookup failed for %s', doi)
+    context = f'Crossref lookup for {doi}'
+    envelope = await _records.get_record(
+        http,
+        f'{_CROSSREF_BASE}/{_doi.encode_doi_path(doi)}',
+        params=params,
+        follow_under=f'{_CROSSREF_BASE}/',  # an aliased DOI answers 301 to its primary record
+        context=context,
+    )
+    if envelope is None:
         return None
-    if resp.status_code != 200:
-        return None
-    try:
-        return resp.json().get('message')
-    except ValueError:
-        logger.warning('Crossref returned a non-JSON response for %s', doi)
-        return None
+    message_type = _records.field(envelope, 'message-type', str, context)
+    if message_type not in (None, 'work'):
+        raise _records.RecordLookupError(f'{context}: response is a {message_type}, not a work')
+    message = _records.field(envelope, 'message', dict, context)
+    if message is None:
+        raise _records.RecordLookupError(f'{context}: response has no message object')
+    return message

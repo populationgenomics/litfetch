@@ -151,10 +151,11 @@ for file in files:
     blob = await fetch_file(file)
 ```
 
-A PMC OA listing that fails or is cut short raises `ListingError`. The other
-bundled sources report a failed lookup as no files, and a source lists nothing
-for an article without the identifier it needs, so an empty tuple means no file
-was listed (see [`list_files`](docs/api.md#list_files)).
+A listing that any source cannot complete raises `ListingError`, whose
+`source` names the source that failed: a failed lookup is never reported as no
+files. An empty tuple means every source asked completed its listing and none
+listed a file of the `kind` asked for (see
+[`list_files`](docs/api.md#list_files)).
 
 ### Access terms
 
@@ -206,9 +207,11 @@ async with Session() as session:
   `requires: frozenset[str]` of the `ArticleIds` fields it needs, and an async
   `fetch(ids, *, credentials, http)` returning a body `Blob` or `None`.
   Add it to a `fetchers=` list (or your own `default_fetchers`).
-- **A new file source:** implement the `FileSource` protocol — a `name`, and
+- **A new file source:** implement the `FileSource` protocol — a `name`, the
+  `kinds` of file it can list, and
   async `list_files(ids, ...)` / `fetch_file(file, ...)` — to enumerate and
   materialise an article's file-set (body renditions and supplementary alike).
+  `list_files` raises `ListingError` when it cannot complete its listing.
 - **A new resolver:** write an async `ArticleIds -> ArticleIds` that fills gaps
   via `ArticleIds.merge` and never overwrites a known id.
 

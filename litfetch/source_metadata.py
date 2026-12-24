@@ -24,7 +24,7 @@ from collections.abc import Iterable
 
 import defusedxml.ElementTree
 
-from litfetch import _http, artifacts, ids, unpaywall
+from litfetch import _http, _records, artifacts, ids, unpaywall
 
 logger = logging.getLogger(__name__)
 
@@ -234,12 +234,17 @@ async def resolve_access(
     identifies the caller per Unpaywall's policy and defaults to the session
     ``contact`` -- without either, the lookup is skipped (Unpaywall requires it).
     """
-    data = await unpaywall.fetch_record(article_ids, http=http, email=email)
-    if data is None:
+    context = f'Unpaywall record for {article_ids.doi}'
+    try:
+        data = await unpaywall.fetch_record(article_ids, http=http, email=email)
+        if data is None:
+            return artifacts.SourceMetadata()
+        best = _records.field(data, 'best_oa_location', dict, context)
+        licence = (_records.field(best, 'license', str, context) if best else None) or None
+        access = _records.field(data, 'oa_status', str, context) or None
+    except _records.RecordLookupError as e:
+        logger.warning('Access not resolved: %s', e)
         return artifacts.SourceMetadata()
-    best = data.get('best_oa_location') or {}
-    licence = best.get('license') or None
-    access = data.get('oa_status') or None
     if licence is None and access is None:
         return artifacts.SourceMetadata()
     return artifacts.SourceMetadata(licence=licence, access=access, basis='unpaywall')
