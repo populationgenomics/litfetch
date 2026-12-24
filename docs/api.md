@@ -452,13 +452,13 @@ order is read.
 
 For JATS, `licence` is the URL the `<license>` states — its own `xlink:href`,
 else its first `<ali:license_ref>` not marked `specific-use="textmining"` (or
-`"tdm"`), else its first text-mining `<ali:license_ref>`, else the Creative
-Commons licence its `<ext-link>`s name when they name one (the deed and its
-legal code are one licence; a deed beside a CC0 data waiver is two) — and only
+`"tdm"`), else the Creative Commons licence its `<ext-link>`s name when they
+name one (the deed and its legal code are one licence; a deed beside a CC0
+data waiver is two), else its first text-mining `<ali:license_ref>` — and only
 when it states none, its `license-type` word, then its text. Any other
 `<ext-link>` (a permissions desk, a publisher's terms page) is prose, not a
 statement of the licence. When `<permissions>` holds several `<license>`
-elements the first that states terms is read, except that one holding only a
+elements the first that states terms is read, except that one whose URL is a
 text-mining `<ali:license_ref>` is passed over for a sibling.
 
 An `<ali:license_ref>` is read as stated: its `start_date` is not consulted, so
