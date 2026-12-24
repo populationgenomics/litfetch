@@ -76,7 +76,10 @@ def _from_jats(content: bytes) -> artifacts.SourceMetadata:
     own ``<book-part-meta>`` first, then the enclosing ``<book-meta>``, so the
     part's terms win over the book's.  A ``<permissions>`` anywhere else in
     such a document (a figure's, say) states no terms for the article or part
-    itself.  A root with neither block is searched whole, in document order.
+    itself.  Any other root (no ``<article-meta>``, not a
+    ``<book-part-wrapper>``) is searched whole: its elements are tried in
+    document order, and the first whose child ``<license>`` elements state
+    terms is read.
     """
     try:
         root = defusedxml.ElementTree.fromstring(content)
@@ -117,7 +120,7 @@ def _sibling_licences(parent: ET.Element) -> artifacts.SourceMetadata | None:
 
     The first that states terms, in document order -- except that one whose
     URL is a text-mining ``<ali:license_ref>`` is passed over when a sibling
-    states terms.
+    states terms of any kind (a word or text included).
     """
     text_mining: artifacts.SourceMetadata | None = None
     for el in parent:

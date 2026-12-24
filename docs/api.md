@@ -397,12 +397,14 @@ def extract_source_metadata(blob: Blob) -> SourceMetadata
 Read the licence *from the body bytes* — JATS `<permissions>/<license>` or
 Elsevier `<openaccessUserLicense>` — with `basis='artifact'` (authoritative for
 exactly those bytes). A JATS article is read from the `<permissions>` of its
+`<article-meta>`, then from a `<license>` placed directly in the
 `<article-meta>`; a BITS `<book-part-wrapper>` (a Bookshelf book part) from the
-part's own `<book-part-meta>` first, then the book's `<book-meta>`, so the
-part's terms win over the book's. A `<permissions>` anywhere else in such a
-document (a figure's) states no terms for it. A document with neither block
-(a BITS `<book>`, say) is searched whole, and its first `<license>` in document
-order is read.
+`<permissions>` of the part's own `<book-part-meta>` first, then of the book's
+`<book-meta>`, so the part's terms win over the book's. A `<permissions>`
+anywhere else in such a document (a figure's) states no terms for it. Any other
+document — a BITS `<book>`, or an article with no `<article-meta>` — is
+searched whole: its elements are tried in document order, and the first whose
+child `<license>` elements state terms is read.
 
 For JATS, `licence` is the URL the `<license>` states — its own `xlink:href`,
 else its first `<ali:license_ref>` not marked `specific-use="textmining"` (or
@@ -411,9 +413,10 @@ name one (the deed and its legal code are one licence; a deed beside a CC0
 data waiver is two), else its first text-mining `<ali:license_ref>` — and only
 when it states none, its `license-type` word, then its text. Any other
 `<ext-link>` (a permissions desk, a publisher's terms page) is prose, not a
-statement of the licence. When `<permissions>` holds several `<license>`
-elements the first that states terms is read, except that one whose URL is a
-text-mining `<ali:license_ref>` is passed over for a sibling.
+statement of the licence. When one element holds several `<license>` elements
+the first that states terms is read, except that one whose URL is a text-mining
+`<ali:license_ref>` is passed over for a sibling that states terms of any kind,
+a word or text included.
 
 An `<ali:license_ref>` is read as stated: its `start_date` is not consulted, so
 a licence dated to start after an embargo is reported before that date.
