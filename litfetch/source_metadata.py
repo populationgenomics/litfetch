@@ -24,7 +24,7 @@ from collections.abc import Iterable
 
 import defusedxml.ElementTree
 
-from litfetch import _http, _records, artifacts, ids, unpaywall
+from litfetch import _http, _records, artifacts, errors, ids, unpaywall
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +217,23 @@ def _from_elsevier(content: bytes) -> artifacts.SourceMetadata:
     return artifacts.SourceMetadata(licence=licence, access=access, basis='artifact')
 
 
+class AccessLookupError(errors.UpstreamError):
+    """The access authority gave no answer about a paper.
+
+    The Unpaywall lookup failed -- a transport failure, a status other than 200
+    or 404 (after the session's retries), or a record it cannot read -- so
+    nothing is known about the paper's licence or OA status.  An empty
+    :class:`~litfetch.artifacts.SourceMetadata` states something else: there was
+    no DOI to ask about, or Unpaywall answered and holds no record or no terms.
+    A throttled or unavailable Unpaywall may answer a later retry; an email it
+    refuses fails every lookup until the caller corrects it.  ``status`` holds
+    the HTTP status when a status is the failure, which tells those apart except
+    for a 422: Unpaywall sends it both for an email it refuses and for one over
+    its rate limit.  The underlying transport or parse error, if any, is chained
+    as ``__cause__``.
+    """
+
+
 async def resolve_access(
     article_ids: ids.ArticleIds,
     *,
@@ -229,11 +246,19 @@ async def resolve_access(
     external authority.  Returns :class:`~litfetch.artifacts.SourceMetadata` with
     ``basis='unpaywall'`` -- ``licence`` from the best OA location's raw
     ``license``, ``access`` from the raw ``oa_status`` -- or an empty one when
-    there is no DOI, the lookup fails, or Unpaywall has no record.  ``http`` is
-    the :class:`~litfetch._http.Http` to issue the request on; ``email``
-    identifies the caller per Unpaywall's policy and defaults to the session
-    ``contact`` -- without either, the lookup is skipped (Unpaywall requires it).
+    there is no DOI, Unpaywall has no record of it, or the record states neither.
+    ``http`` is the :class:`~litfetch._http.Http` to issue the request on;
+    ``email`` identifies the caller per Unpaywall's policy, which requires it,
+    and defaults to the session ``contact``.
+
+    Raises:
+        AccessLookupError: If the Unpaywall lookup fails.
+        ValueError: If there is neither an ``email`` nor a session ``contact``
+            (whatever ``article_ids`` holds), or ``article_ids.doi`` is not a
+            valid DOI.
     """
+    if unpaywall.contact_email(http, email) is None:
+        raise ValueError('resolve_access needs an email for Unpaywall: pass email= or set the session contact')
     context = f'Unpaywall record for {article_ids.doi}'
     try:
         data = await unpaywall.fetch_record(article_ids, http=http, email=email)
@@ -243,8 +268,7 @@ async def resolve_access(
         licence = (_records.field(best, 'license', str, context) if best else None) or None
         access = _records.field(data, 'oa_status', str, context) or None
     except _records.RecordLookupError as e:
-        logger.warning('Access not resolved: %s', e)
-        return artifacts.SourceMetadata()
+        raise AccessLookupError(str(e), status=e.status) from e.__cause__
     if licence is None and access is None:
         return artifacts.SourceMetadata()
     return artifacts.SourceMetadata(licence=licence, access=access, basis='unpaywall')

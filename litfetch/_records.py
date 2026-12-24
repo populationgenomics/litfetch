@@ -18,14 +18,14 @@ from typing import TypeVar
 
 import httpx2
 
-from litfetch import _http
+from litfetch import _http, errors
 
 _T = TypeVar('_T')
 
 _REDIRECT_STATUS = frozenset({301, 302, 303, 307, 308})
 
 
-class RecordLookupError(Exception):
+class RecordLookupError(errors.UpstreamError):
     """A record lookup got no answer it can use.
 
     A transport failure, an error status (after the session's retries), or a
@@ -54,7 +54,7 @@ async def _response(
 def _json_object(response: httpx2.Response, context: str) -> dict:
     """Return a 200 response's JSON object, raising :class:`RecordLookupError` for anything else."""
     if response.status_code != 200:
-        raise RecordLookupError(f'{context}: HTTP {response.status_code}')
+        raise RecordLookupError(f'{context}: HTTP {response.status_code}', status=response.status_code)
     try:
         data = response.json()
     except (ValueError, RecursionError) as e:  # RecursionError: JSON nested past the parser's depth
@@ -68,13 +68,18 @@ def _redirect_target(url: str, response: httpx2.Response, under: str, context: s
     """Return the URL a redirect from ``url`` names, without its query, if it names a record under ``under``."""
     location = response.headers.get('Location')
     if not location:
-        raise RecordLookupError(f'{context}: HTTP {response.status_code} without a Location')
+        raise RecordLookupError(
+            f'{context}: HTTP {response.status_code} without a Location', status=response.status_code
+        )
     parts = urllib.parse.urlsplit(urllib.parse.urljoin(url, location))
     target = urllib.parse.urlunsplit(parts._replace(query='', fragment=''))
     # A dot segment would resolve to a path outside the prefix the string still starts with.
     dot_segment = any(urllib.parse.unquote(segment) in ('.', '..') for segment in parts.path.split('/'))
     if not target.startswith(under) or target == under or dot_segment:
-        raise RecordLookupError(f'{context}: HTTP {response.status_code} to a URL that is not a record under {under}')
+        raise RecordLookupError(
+            f'{context}: HTTP {response.status_code} to a URL that is not a record under {under}',
+            status=response.status_code,
+        )
     return target
 
 

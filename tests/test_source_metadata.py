@@ -5,6 +5,7 @@ from __future__ import annotations
 import httpx2
 import pytest
 
+import litfetch
 from litfetch import artifacts, ids, serde, sessions, source_metadata
 from tests import conftest
 
@@ -470,7 +471,7 @@ async def test_resolve_access_handles_closed_record(patch_transport: conftest.In
 
 async def test_resolve_access_noop_without_doi() -> None:
     # No DOI: returns empty without any network call (no transport scripted).
-    assert await sessions.resolve_access(ids.ArticleIds(pmid='1')) == artifacts.SourceMetadata()
+    assert await sessions.resolve_access(ids.ArticleIds(pmid='1'), email=_EMAIL) == artifacts.SourceMetadata()
 
 
 async def test_resolve_access_empty_on_not_found(patch_transport: conftest.InstallTransport) -> None:
@@ -478,17 +479,113 @@ async def test_resolve_access_empty_on_not_found(patch_transport: conftest.Insta
     assert await sessions.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL) == artifacts.SourceMetadata()
 
 
+@pytest.mark.parametrize('status', [403, 422, 429, 503])
+async def test_resolve_access_raises_on_an_error_status(status: int) -> None:
+    async with conftest.answering_session(httpx2.Response(status)) as s:
+        with pytest.raises(litfetch.AccessLookupError) as raised:
+            await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL)
+    assert raised.value.status == status
+
+
+async def test_resolve_access_raises_on_a_transport_failure() -> None:
+    async with conftest.answering_session(httpx2.ConnectError) as s:
+        with pytest.raises(litfetch.AccessLookupError) as raised:
+            await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL)
+    assert isinstance(raised.value.__cause__, httpx2.ConnectError)
+    assert raised.value.status is None
+
+
+async def test_resolve_access_raises_on_a_200_that_is_not_json() -> None:
+    async with conftest.answering_session(httpx2.Response(200, content=b'<html>gateway page</html>')) as s:
+        with pytest.raises(litfetch.AccessLookupError) as raised:
+            await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL)
+    assert isinstance(raised.value.__cause__, ValueError)
+    assert raised.value.status is None
+
+
 @pytest.mark.parametrize(
-    'answer', [httpx2.Response(503), httpx2.Response(422), httpx2.ConnectError], ids=['503', '422', 'transport']
+    'record',
+    [
+        pytest.param(['a', 'list'], id='body'),
+        pytest.param({'oa_status': 'gold', 'best_oa_location': ['none']}, id='location'),
+        pytest.param({'oa_status': 'gold', 'best_oa_location': {'license': 7}}, id='licence'),
+        pytest.param({'oa_status': 7}, id='status'),
+    ],
 )
-async def test_resolve_access_empty_when_the_lookup_fails(
-    answer: httpx2.Response | type[httpx2.TransportError],
+async def test_resolve_access_raises_on_a_record_of_another_shape(record: dict[str, object] | list[str]) -> None:
+    async with conftest.answering_session(httpx2.Response(200, json=record)) as s:
+        with pytest.raises(litfetch.AccessLookupError) as raised:
+            await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL)
+    assert raised.value.status is None
+
+
+async def test_one_shot_resolve_access_raises_when_the_lookup_fails(patch_transport: conftest.InstallTransport) -> None:
+    patch_transport({f'GET {_UNPAYWALL_PATH}': [httpx2.Response(403)]})
+    with pytest.raises(litfetch.AccessLookupError):
+        await sessions.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL)
+
+
+@pytest.mark.parametrize(
+    'article_ids',
+    [
+        pytest.param(ids.ArticleIds(doi=_DOI), id='with-a-doi'),
+        pytest.param(ids.ArticleIds(pmid='1'), id='without-a-doi'),
+    ],
+)
+@pytest.mark.parametrize(
+    'email',
+    [pytest.param(None, id='no-email'), pytest.param('', id='empty-email'), pytest.param(' ', id='blank-email')],
+)
+async def test_resolve_access_raises_without_an_email_or_a_contact(
+    article_ids: ids.ArticleIds, email: str | None
 ) -> None:
+    requests = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, json={'oa_status': 'gold', 'best_oa_location': {'license': 'cc-by'}})
+
+    factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))  # noqa: E731
+    async with sessions.Session(client_factory=factory) as s:
+        with pytest.raises(ValueError, match='email'):
+            await s.resolve_access(article_ids, email=email)
+    assert requests == []
+
+
+async def test_one_shot_resolve_access_raises_without_an_email() -> None:
+    with pytest.raises(ValueError, match='email'):
+        await sessions.resolve_access(ids.ArticleIds(doi=_DOI))
+
+
+@pytest.mark.parametrize('contact', [_EMAIL, f' {_EMAIL} '], ids=['as-given', 'padded'])
+async def test_resolve_access_asks_with_the_session_contact_when_no_email_is_passed(contact: str) -> None:
+    emails = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        emails.append(request.url.params.get('email'))
+        return httpx2.Response(200, json={'oa_status': 'gold', 'best_oa_location': {'license': 'cc-by'}})
+
+    factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))  # noqa: E731
+    async with sessions.Session(client_factory=factory, contact=contact) as s:
+        meta = await s.resolve_access(ids.ArticleIds(doi=_DOI))
+    assert emails == [_EMAIL]
+    assert meta == artifacts.SourceMetadata(licence='cc-by', access='gold', basis='unpaywall')
+
+
+@pytest.mark.parametrize(
+    'record',
+    [
+        pytest.param({'is_oa': False, 'best_oa_location': None}, id='absent'),
+        pytest.param({'oa_status': '', 'best_oa_location': {'license': ''}}, id='empty-strings'),
+    ],
+)
+async def test_resolve_access_empty_when_the_record_states_no_licence_or_status(record: dict[str, object]) -> None:
+    answer = httpx2.Response(200, json=record)
     async with conftest.answering_session(answer) as s:
         assert await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL) == artifacts.SourceMetadata()
 
 
-async def test_resolve_access_empty_when_the_record_is_of_another_shape() -> None:
-    answer = httpx2.Response(200, json={'oa_status': 'gold', 'best_oa_location': ['none']})
-    async with conftest.answering_session(answer) as s:
-        assert await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL) == artifacts.SourceMetadata()
+async def test_a_failed_access_lookup_is_caught_as_an_upstream_error() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        with pytest.raises(litfetch.UpstreamError):
+            await s.resolve_access(ids.ArticleIds(doi=_DOI), email=_EMAIL)

@@ -486,9 +486,18 @@ async def resolve_access(     # also Session.resolve_access(self, ...)
 
 Assert the licence / OA status from **Unpaywall**, keyed on the DOI, with
 `basis='unpaywall'` — for a paper whose bytes carry none. Returns an empty
-`SourceMetadata` when there is no DOI, the lookup fails, or Unpaywall has no
-record. Unpaywall **requires** an `email`; it defaults to the session `contact`
-and can be overridden here — without either, the lookup is skipped.
+`SourceMetadata` when there is no DOI, Unpaywall has no record of it, or the
+record states neither. Unpaywall **requires** an `email`; it defaults to the
+session `contact` and can be overridden here. With neither, `resolve_access`
+raises `ValueError`, whatever `article_ids` holds; it raises the same for an
+`article_ids.doi` that is not a valid DOI.
+
+Raises `AccessLookupError` when the lookup fails — a transport failure, a status
+other than 200 or 404 (after the session's retries) or a record it cannot read —
+so "no answer" is never returned as "no terms". The statuses and their caching
+are those of `UnpaywallFileSource` under [`list_files`](#list_files); the
+underlying transport or parse error, when there is one, is chained as
+`__cause__`.
 
 ## Relations
 
@@ -572,13 +581,27 @@ class SourceMetadata:
 ## Errors
 
 ```python
-class ListingError(Exception)        # .source: str | None
+class UpstreamError(Exception)           # .status: int | None
+class ListingError(UpstreamError)        # .source: str | None
+class AccessLookupError(UpstreamError)
 ```
 
-Raised by [`list_files`](#list_files) when a source could not enumerate the
-whole file-set, so nothing is known about which files exist. `source` is the
-`name` of the source that failed. The underlying transport or parse error, when
-there is one, is chained as `__cause__`.
+`UpstreamError` is the base of the errors raised when an upstream gave no usable
+answer: `ListingError` from [`list_files`](#list_files) and `AccessLookupError`
+from [`resolve_access`](#resolve_access). Catch it to handle both alike. The
+record lookups those are built on (`litfetch.crossref.fetch_work`,
+`litfetch.unpaywall.fetch_record`, `litfetch.semantic_scholar.fetch_paper`)
+raise a subclass of it when called directly.
+
+`status` is the HTTP status the upstream answered with, when that status is the
+failure, and `None` for a transport failure or a response that could not be
+read. A 429 or a 5xx may clear on a later retry; a 401 or 403 recurs until the
+credential is corrected; a 3xx is a redirect the lookup did not follow. Unpaywall's 422 does not say which: it sends one both
+for an email it refuses and for an email over its rate limit.
+
+Not every operation raises on a failed lookup. [`related_ids`](#related_ids)
+and the bundled resolvers log one and return what they had, since for them a
+missing answer leaves the caller's input as it was.
 
 ## Credentials
 
@@ -742,7 +765,7 @@ your calls; it flows to two places:
 
 A `scope` inherits its parent's `contact`. Without a contact: the User-Agent
 carries no `mailto`, NCBI/Crossref omit the param (they still answer, just
-outside the polite pool), and **Unpaywall is skipped** (it requires an email, so
-`resolve_access` and `UnpaywallFileSource` return empty). For a one-shot,
-`resolve_access(..., email=...)` and `UnpaywallFileSource(email=...)` take the
-contact directly.
+outside the polite pool), and **Unpaywall is not asked** (it requires an email):
+`UnpaywallFileSource` lists nothing and `resolve_access` raises `ValueError`.
+For a one-shot, `resolve_access(..., email=...)` and
+`UnpaywallFileSource(email=...)` take the contact directly.

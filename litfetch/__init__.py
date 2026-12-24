@@ -32,6 +32,7 @@ from litfetch.artifacts import (
     FileKind,
     SourceMetadata,
 )
+from litfetch.errors import UpstreamError
 from litfetch.fetchers import (
     BiorxivFetcher,
     CrossrefFileSource,
@@ -59,12 +60,13 @@ from litfetch.sessions import (
     related_ids,
     resolve_access,
 )
-from litfetch.source_metadata import extract_source_metadata
+from litfetch.source_metadata import AccessLookupError, extract_source_metadata
 
 __version__ = importlib.metadata.version('litfetch')
 
 __all__ = [
     'INSTITUTIONAL',
+    'AccessLookupError',
     'ArticleIds',
     'BiorxivFetcher',
     'Blob',
@@ -89,6 +91,7 @@ __all__ = [
     'SpringerFetcher',
     'SpringerFileSource',
     'UnpaywallFileSource',
+    'UpstreamError',
     '__version__',
     'default_fetchers',
     'default_file_sources',

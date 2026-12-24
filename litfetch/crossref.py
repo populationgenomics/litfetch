@@ -30,7 +30,7 @@ async def fetch_work(doi: str, *, http: _http.Http, mailto: str | None = None) -
         under the DOI (a 404).
 
     Raises:
-        _records.RecordLookupError: If the lookup fails: a transport error, any
+        litfetch.UpstreamError: If the lookup fails: a transport error, any
             other status, or a body that is not a JSON object holding a
             ``message`` object.
     """

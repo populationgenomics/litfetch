@@ -8,7 +8,8 @@ from collections.abc import Mapping, Sequence
 import httpx2
 import pytest
 
-from litfetch import _http, artifacts, fetchers, ids, sessions
+import litfetch
+from litfetch import _http, artifacts, crossref, fetchers, ids, semantic_scholar, sessions, unpaywall
 from tests import conftest
 
 _DOI = '10.1016/j.test.2024.01.001'
@@ -717,6 +718,13 @@ async def test_list_files_chains_the_transport_error_that_failed_the_listing() -
     assert isinstance(raised.value.__cause__, httpx2.ConnectError)
 
 
+async def test_list_files_error_carries_the_status_the_bucket_answered() -> None:
+    async with _paged_bucket({None: httpx2.Response(403)}) as s:
+        with pytest.raises(fetchers.ListingError) as raised:
+            await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+    assert raised.value.status == 403
+
+
 async def test_list_files_returns_nothing_for_an_empty_prefix() -> None:
     async with _paged_bucket({None: _s3_page([])}) as s:
         files = await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
@@ -1107,6 +1115,7 @@ async def test_lookup_source_raises_on_an_error_status(source_type: _SourceType,
     with pytest.raises(fetchers.ListingError) as raised:
         await _list_from(source_type(), httpx2.Response(status, json={'error': 'refused'}))
     assert raised.value.source == name
+    assert raised.value.status == status
 
 
 @pytest.mark.parametrize(('source_type', 'name'), _LOOKUP_SOURCES)
@@ -1185,8 +1194,9 @@ async def test_lookup_source_raises_on_a_redirect_rather_than_follow_it(
 
     factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler))  # noqa: E731
     async with sessions.Session(client_factory=factory, contact=_EMAIL) as s:
-        with pytest.raises(fetchers.ListingError):
+        with pytest.raises(fetchers.ListingError) as raised:
             await s.list_files(ids.ArticleIds(doi=_DOI), sources=(source_type(),), credentials=_SPRINGER_META_CREDS)
+    assert raised.value.status == 301
 
 
 @pytest.mark.parametrize(
@@ -1374,6 +1384,11 @@ async def test_elsevier_passes_over_a_text_xml_link_on_another_host(
 # --- ListingError.source ----------------------------------------------------
 
 
+async def test_a_failed_listing_is_caught_as_an_upstream_error() -> None:
+    with pytest.raises(litfetch.UpstreamError):
+        await _list_from(fetchers.CrossrefFileSource(), httpx2.Response(503))
+
+
 async def test_session_list_files_names_the_source_that_failed() -> None:
     async with _paged_bucket({None: _PAGE_1, 'page-2-token': httpx2.Response(503)}) as s:
         with pytest.raises(fetchers.ListingError) as raised:
@@ -1473,6 +1488,29 @@ class _FailingSupplementarySource(_OneFileSource):
         raise fetchers.ListingError('the supplementary listing failed')
 
 
+class _BareFailingSource(_OneFileSource):
+    """A third-party file source that raises ``ListingError`` with no message, as ``Exception`` allows."""
+
+    name = 'bare_failing'
+
+    async def list_files(
+        self,
+        article_ids: ids.ArticleIds,
+        *,
+        credentials: Mapping[str, object] | None = None,
+        http: _http.Http,
+    ) -> tuple[artifacts.File, ...]:
+        del article_ids, credentials, http
+        raise fetchers.ListingError
+
+
+async def test_a_listing_error_raised_with_no_message_carries_no_status() -> None:
+    with pytest.raises(fetchers.ListingError) as raised:
+        await sessions.list_files(ids.ArticleIds(doi=_DOI), sources=(_BareFailingSource(),))
+    assert raised.value.source == 'bare_failing'
+    assert raised.value.status is None
+
+
 async def test_body_listing_does_not_ask_a_supplementary_only_source() -> None:
     chosen = (_OneFileSource(), _FailingSupplementarySource())
     files = await sessions.list_files(ids.ArticleIds(doi=_DOI), sources=chosen, kind=artifacts.FileKind.BODY)
@@ -1524,3 +1562,24 @@ async def test_list_files_rejects_a_source_whose_kinds_is_not_a_frozenset_of_fil
 async def test_list_files_rejects_a_kind_that_is_not_a_file_kind() -> None:
     with pytest.raises(TypeError):
         await sessions.list_files(ids.ArticleIds(doi=_DOI), sources=(_OneFileSource(),), kind='body')  # type: ignore[arg-type]
+
+
+# --- The shared lookups: a failure is an UpstreamError ----------------------
+
+
+async def test_a_failed_crossref_work_lookup_is_an_upstream_error() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        with pytest.raises(litfetch.UpstreamError):
+            await crossref.fetch_work(_DOI, http=s)
+
+
+async def test_a_failed_unpaywall_record_lookup_is_an_upstream_error() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        with pytest.raises(litfetch.UpstreamError):
+            await unpaywall.fetch_record(ids.ArticleIds(doi=_DOI), http=s, email=_EMAIL)
+
+
+async def test_a_failed_semantic_scholar_paper_lookup_is_an_upstream_error() -> None:
+    async with conftest.answering_session(httpx2.Response(503)) as s:
+        with pytest.raises(litfetch.UpstreamError):
+            await semantic_scholar.fetch_paper(ids.ArticleIds(doi=_DOI), http=s, fields='externalIds')

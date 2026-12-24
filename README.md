@@ -163,12 +163,16 @@ Read the licence from the fetched bytes, falling back to an access authority
 (Unpaywall) when the bytes carry none:
 
 ```python
-from litfetch import extract_source_metadata, resolve_access
+from litfetch import ArticleIds, extract_source_metadata, resolve_access
 
 meta = extract_source_metadata(blob)          # from the JATS/Elsevier bytes
 if meta.licence is None:
-    meta = await resolve_access(ArticleIds(doi='10.1016/j.cell.2020.01.001'))
+    meta = await resolve_access(ArticleIds(doi='10.1016/j.cell.2020.01.001'), email='you@example.org')
 ```
+
+Unpaywall requires the `email`: without one (or, on a `Session`, its
+`contact`), `resolve_access` raises `ValueError`. It raises `AccessLookupError` when the
+lookup fails (see [`resolve_access`](docs/api.md#resolve_access)).
 
 ### Resolvers stand alone
 
@@ -192,14 +196,25 @@ paper — the scope caches within itself, so a duplicate upstream call (e.g.
 Unpaywall for both licence and PDF) is fetched once:
 
 ```python
-from litfetch import ArticleIds, Session
+from litfetch import ArticleIds, Session, UpstreamError
 
-async with Session() as session:
-    for pmid in pmids:
+unlisted, unresolved = {}, {}  # no usable answer from an upstream: ask again later
+async with Session(contact='you@example.org') as session:
+    for doi in dois:
         async with session.scope() as s:
-            blob = await s.fetch_body(ArticleIds(pmid=pmid))
-            access = await s.resolve_access(ArticleIds(pmid=pmid))
+            try:
+                files = await s.list_files(ArticleIds(doi=doi))
+            except UpstreamError as e:
+                unlisted[doi] = e
+            try:
+                access = await s.resolve_access(ArticleIds(doi=doi))
+            except UpstreamError as e:
+                unresolved[doi] = e
 ```
+
+Each call raises when an upstream gives no usable answer (`ListingError`,
+`AccessLookupError`), so without the `except` one throttled lookup ends the
+batch; caught apart, a failed access lookup does not discard the listing.
 
 ## Extending
 
