@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import httpx2
 import pytest
@@ -668,6 +668,158 @@ async def test_list_files_unfiltered_returns_both_kinds(patch_transport: conftes
     kinds = {f.filename: f.kind for f in files}
     assert kinds['PMC9.1.xml'] is artifacts.FileKind.BODY
     assert kinds['data.csv'] is artifacts.FileKind.SUPPLEMENTARY
+
+
+def _s3_page(
+    keys: Sequence[str], *, truncated: str = 'false', continuation: str | None = None, size: str = '7'
+) -> httpx2.Response:
+    """A ListObjectsV2 page holding ``keys``, each of ``size``, as the PMC OA bucket answers it."""
+    contents = ''.join(f'<Contents><Key>{key}</Key><Size>{size}</Size></Contents>' for key in keys)
+    token = f'<NextContinuationToken>{continuation}</NextContinuationToken>' if continuation else ''
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+        f'<Name>pmc-oa-opendata</Name><Prefix>PMC9.</Prefix><IsTruncated>{truncated}</IsTruncated>'
+        f'{token}{contents}</ListBucketResult>'
+    )
+    return httpx2.Response(200, content=body.encode())
+
+
+_PAGE_1 = _s3_page(['PMC9.1/PMC9.1.xml', 'PMC9.1/fig1.jpg'], truncated='true', continuation='page-2-token')
+
+
+def _paged_bucket(pages: Mapping[str | None, httpx2.Response | type[httpx2.TransportError]]) -> sessions.Session:
+    """A Session on a bucket answering each continuation token (``None``: the first page); no retries."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        answer = pages[request.url.params.get('continuation-token')]
+        if isinstance(answer, httpx2.Response):
+            return answer
+        raise answer('listing failed', request=request)
+
+    transport = httpx2.MockTransport(handler)
+    return sessions.Session(
+        client_factory=lambda: httpx2.AsyncClient(transport=transport), retry=_http.RetryPolicy(max_attempts=1)
+    )
+
+
+async def test_list_files_returns_every_page_of_a_paged_listing() -> None:
+    page_2 = _s3_page(['PMC9.1/fig2.jpg', 'PMC9.1/data.csv'])
+    async with _paged_bucket({None: _PAGE_1, 'page-2-token': page_2}) as s:
+        files = await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+    assert [f.filename for f in files] == ['PMC9.1.xml', 'fig1.jpg', 'fig2.jpg', 'data.csv']
+
+
+async def test_list_files_chains_the_transport_error_that_failed_the_listing() -> None:
+    async with _paged_bucket({None: httpx2.ConnectError}) as s:
+        with pytest.raises(fetchers.ListingError) as raised:
+            await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+    assert isinstance(raised.value.__cause__, httpx2.ConnectError)
+
+
+async def test_list_files_returns_nothing_for_an_empty_prefix() -> None:
+    async with _paged_bucket({None: _s3_page([])}) as s:
+        files = await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+    assert files == ()
+
+
+async def test_list_files_raises_when_the_continuation_token_repeats() -> None:
+    async with _paged_bucket({None: _PAGE_1, 'page-2-token': _PAGE_1}) as s:
+        with pytest.raises(fetchers.ListingError, match='PMC9'):
+            await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+
+
+async def test_list_files_reads_a_blank_size_as_unknown() -> None:
+    async with _paged_bucket({None: _s3_page(['PMC9.1/data.csv'], size=' ')}) as s:
+        files = await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+    assert [(f.filename, f.size_bytes) for f in files] == [('data.csv', None)]
+
+
+@pytest.mark.parametrize(
+    'failure',
+    [httpx2.Response(500), httpx2.Response(403), httpx2.ConnectError],
+    ids=['server-error', 'refused', 'transport-error'],
+)
+async def test_list_files_raises_when_the_first_page_fails(
+    failure: httpx2.Response | type[httpx2.TransportError],
+) -> None:
+    async with _paged_bucket({None: failure}) as s:
+        with pytest.raises(fetchers.ListingError, match='PMC9'):
+            await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+
+
+@pytest.mark.parametrize(
+    'failure',
+    [httpx2.Response(500), httpx2.ConnectError],
+    ids=['server-error', 'transport-error'],
+)
+async def test_list_files_raises_when_a_later_page_fails(
+    failure: httpx2.Response | type[httpx2.TransportError],
+) -> None:
+    async with _paged_bucket({None: _PAGE_1, 'page-2-token': failure}) as s:
+        with pytest.raises(fetchers.ListingError, match='PMC9'):
+            await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+
+
+@pytest.mark.parametrize(
+    'page',
+    [
+        httpx2.Response(200, content=b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Contents>'),
+        httpx2.Response(200, content=b'<html><body>Service Unavailable</body></html>'),
+        _s3_page(['PMC9.1/PMC9.1.xml'], truncated='true'),
+        _s3_page(['PMC9.1/PMC9.1.xml'], truncated=''),
+        httpx2.Response(
+            200,
+            content=b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+            b'<IsTruncated>false</IsTruncated><Contents><Size>7</Size></Contents></ListBucketResult>',
+        ),
+        _s3_page(['PMC9.1/data.csv'], size='7 bytes'),
+    ],
+    ids=[
+        'malformed-xml',
+        'not-a-listing',
+        'truncated-without-token',
+        'no-truncation-flag',
+        'entry-without-key',
+        'entry-with-non-integer-size',
+    ],
+)
+async def test_list_files_raises_on_a_page_it_cannot_read_in_full(page: httpx2.Response) -> None:
+    async with _paged_bucket({None: page}) as s:
+        with pytest.raises(fetchers.ListingError, match='PMC9'):
+            await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(fetchers.PmcOaFetcher(),))
+
+
+class _OneFileSource:
+    """A file source that always lists one PDF."""
+
+    name = 'one_file'
+
+    async def list_files(
+        self,
+        article_ids: ids.ArticleIds,
+        *,
+        credentials: Mapping[str, object] | None = None,
+        http: _http.Http,
+    ) -> tuple[artifacts.File, ...]:
+        del article_ids, credentials, http
+        return (artifacts.File(kind=artifacts.FileKind.BODY, source=self.name, uri='https://e/x.pdf'),)
+
+    async def fetch_file(
+        self,
+        file: artifacts.File,
+        *,
+        credentials: Mapping[str, object] | None = None,
+        http: _http.Http,
+    ) -> artifacts.Blob | None:
+        del file, credentials, http
+        raise AssertionError('not fetched in these tests')
+
+
+async def test_session_list_files_raises_rather_than_return_a_partial_union() -> None:
+    async with _paged_bucket({None: _PAGE_1, 'page-2-token': httpx2.Response(503)}) as s:
+        with pytest.raises(fetchers.ListingError):
+            await s.list_files(ids.ArticleIds(pmcid='PMC9'), sources=(_OneFileSource(), fetchers.PmcOaFetcher()))
 
 
 async def test_fetch_file_routes_to_named_source(patch_transport: conftest.InstallTransport) -> None:

@@ -79,6 +79,22 @@ _S3_NS = '{http://s3.amazonaws.com/doc/2006-03-01/}'
 _PMC_OA_MAX_VERSION = 3
 
 
+class ListingError(Exception):
+    """A file source could not enumerate the whole file-set.
+
+    The source never gave a complete answer -- a transport failure, a non-200
+    status (after the session's retries), or a response it cannot read in
+    full -- so nothing is known about which files exist.  A source that raises
+    it keeps the empty listing for a definitive "no files":
+    :class:`PmcOaFetcher` does; the bundled sources that make one lookup
+    (Unpaywall, Semantic Scholar, Crossref, Springer) report a failed lookup as
+    an empty listing.  A transport failure or a 5xx may clear on a later
+    retry; a refused request (a 403) or a response the source cannot read
+    recurs until its cause is fixed.  The underlying error, if any, is chained
+    as ``__cause__``.
+    """
+
+
 class Fetcher(Protocol):
     """A pluggable body-retrieval backend.
 
@@ -109,6 +125,10 @@ class FileSource(Protocol):
     ``list_files`` returns both body renditions and supplementary material as
     :class:`~litfetch.artifacts.File` references, each tagged with its
     :class:`~litfetch.artifacts.FileKind`; ``fetch_file`` downloads one of them.
+    A source reports a listing it could not complete by raising
+    :class:`ListingError`, never by returning the files it gathered before the
+    failure.  Of the bundled sources :class:`PmcOaFetcher` does; the ones that
+    make one lookup report a failed lookup as an empty listing.
     Authentication is per-source and reuses the same ``credentials`` map as body
     fetching; :func:`fetch_file` routes a file back to its source by
     :attr:`~litfetch.artifacts.File.source`.
@@ -123,7 +143,11 @@ class FileSource(Protocol):
         credentials: Mapping[str, object] | None = None,
         http: _http.Http,
     ) -> tuple[artifacts.File, ...]:
-        """Enumerate the article's file references (no bytes)."""
+        """Enumerate the article's file references (no bytes).
+
+        Raises:
+            ListingError: If the source could not give a complete listing.
+        """
         ...
 
     async def fetch_file(
@@ -326,7 +350,14 @@ class PmcOaFetcher:
 
         Stem renditions (``PMC{id}.{v}.xml`` / ``.pdf`` / ...) are ``BODY``;
         everything else under the prefix is ``SUPPLEMENTARY``.  One listing
-        serves both axes.
+        serves both axes.  An empty tuple means ``article_ids`` has no
+        ``pmcid`` (the bucket is not asked) or the bucket holds nothing under
+        the prefix.
+
+        Raises:
+            ListingError: If any page of the listing fails (transport error or
+                a non-200 status after the session's retries) or cannot be read
+                in full; no partial listing is returned.
         """
         del credentials  # open bucket
         if article_ids.pmcid is None:
@@ -362,32 +393,83 @@ class PmcOaFetcher:
         return await _download(http, file, what='PMC file')
 
     async def _list_keys(self, http: _http.Http, prefix: str) -> list[tuple[str, int | None]]:
-        """List ``(key, size)`` under ``prefix`` via S3 ListObjectsV2, paging fully."""
+        """List ``(key, size)`` under ``prefix`` via S3 ListObjectsV2, paging fully.
+
+        Raises:
+            ListingError: If any page fails or cannot be read in full, or the
+                continuation tokens repeat.
+        """
         keys: list[tuple[str, int | None]] = []
         token: str | None = None
+        seen_tokens: set[str] = set()
+        page = 1
         while True:
             params = {'list-type': '2', 'prefix': prefix}
-            if token:
+            if token is not None:
                 params['continuation-token'] = token
+            context = f'PMC OA listing of prefix {prefix}, page {page}'
             try:
                 resp = await http.get(f'{_PMC_S3_BASE}/', params=params)
-            except httpx2.HTTPError:
-                logger.exception('PMC OA list failed for prefix %s', prefix)
-                return keys
+            except httpx2.HTTPError as e:
+                raise ListingError(f'{context}: transport failure') from e
             if resp.status_code != 200:
-                logger.warning('Unexpected status %d listing PMC OA prefix %s', resp.status_code, prefix)
+                raise ListingError(f'{context}: HTTP {resp.status_code}')
+            page_keys, token = _parse_s3_page(resp.content, context=context)
+            keys.extend(page_keys)
+            if token is None:
                 return keys
-            root = defusedxml.ElementTree.fromstring(resp.content)
-            for contents in root.findall(f'{_S3_NS}Contents'):
-                key_el = contents.find(f'{_S3_NS}Key')
-                if key_el is None or not key_el.text:
-                    continue
-                size_el = contents.find(f'{_S3_NS}Size')
-                size = int(size_el.text) if size_el is not None and size_el.text else None
-                keys.append((key_el.text, size))
-            token = root.findtext(f'{_S3_NS}NextContinuationToken')
-            if root.findtext(f'{_S3_NS}IsTruncated') != 'true' or not token:
-                return keys
+            if token in seen_tokens:
+                raise ListingError(f'{context}: the continuation token repeats an earlier one')
+            seen_tokens.add(token)
+            page += 1
+
+
+def _parse_s3_page(content: bytes, *, context: str) -> tuple[list[tuple[str, int | None]], str | None]:
+    """Read one ListObjectsV2 page: its ``(key, size)`` entries and the next page's token.
+
+    The token is ``None`` when the page is the last one.
+
+    Raises:
+        ListingError: If the page is not a well-formed ``ListBucketResult``, an
+            entry has no key or a size that is not an integer, ``IsTruncated``
+            is neither ``true`` nor ``false``, or a truncated page carries no
+            continuation token.
+    """
+    try:
+        root = defusedxml.ElementTree.fromstring(content)
+    except (defusedxml.ElementTree.ParseError, defusedxml.DefusedXmlException) as e:
+        raise ListingError(f'{context}: response is not well-formed XML') from e
+    if root.tag != f'{_S3_NS}ListBucketResult':
+        raise ListingError(f'{context}: response root is {root.tag!r}, not a ListBucketResult')
+    keys: list[tuple[str, int | None]] = []
+    for contents in root.findall(f'{_S3_NS}Contents'):
+        key = contents.findtext(f'{_S3_NS}Key')
+        if not key:
+            raise ListingError(f'{context}: an entry has no Key')
+        keys.append((key, _s3_size(contents.findtext(f'{_S3_NS}Size'), context=context)))
+    truncated = root.findtext(f'{_S3_NS}IsTruncated')
+    if truncated == 'false':
+        return keys, None
+    if truncated != 'true':
+        raise ListingError(f'{context}: IsTruncated is {truncated!r}, not true or false')
+    token = root.findtext(f'{_S3_NS}NextContinuationToken')
+    if not token:
+        raise ListingError(f'{context}: truncated, but no NextContinuationToken')
+    return keys, token
+
+
+def _s3_size(size_text: str | None, *, context: str) -> int | None:
+    """Return an entry's ``<Size>`` text as bytes; ``None`` when the entry states none (absent or blank).
+
+    Raises:
+        ListingError: If the text is not an integer.
+    """
+    if size_text is None or not size_text.strip():
+        return None
+    try:
+        return int(size_text)
+    except ValueError as e:
+        raise ListingError(f'{context}: an entry has Size {size_text!r}, not an integer') from e
 
 
 def _root_localname(content: bytes) -> str | None:

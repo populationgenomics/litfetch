@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import httpx2
+import pytest
 
 from litfetch import artifacts, ids, serde, sessions, source_metadata
 from tests import conftest
@@ -59,8 +60,300 @@ def test_jats_licence_falls_back_to_license_type() -> None:
     assert meta.basis == 'artifact'
 
 
-def test_jats_without_permissions_yields_empty() -> None:
+_READING_URL = 'https://creativecommons.org/licenses/by-nc/4.0/'
+_TEXT_MINING_URL = 'https://publisher.example/tdm-terms'
+
+
+def _jats_permissions(licences: str) -> bytes:
+    """A synthetic JATS article whose ``<permissions>`` holds ``licences``."""
+    return f"""<?xml version='1.0'?>
+<article xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:ali="http://www.niso.org/schemas/ali/1.0/">
+  <front><article-meta><permissions>
+    {licences}
+  </permissions></article-meta></front>
+</article>
+""".encode()
+
+
+def _jats_licence(body: str, *, license_type: str | None = None) -> bytes:
+    """A synthetic JATS article whose only ``<license>`` has ``body`` and, optionally, a ``license-type``."""
+    attrs = f' license-type="{license_type}"' if license_type else ''
+    return _jats_permissions(f'<license{attrs}>{body}</license>')
+
+
+def test_jats_licence_from_ali_license_ref_over_license_type() -> None:
+    content = _jats_licence(
+        f'<ali:license_ref>{_READING_URL}</ali:license_ref><license-p>Read it freely.</license-p>',
+        license_type='OpenAccess',
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata(licence=_READING_URL, access='open-access', basis='artifact')
+
+
+def test_jats_licence_from_ext_link_in_licence_paragraph() -> None:
+    content = _jats_licence(
+        f'<license-p>Published under <ext-link ext-link-type="uri" xlink:href="{_READING_URL}">CC BY-NC</ext-link>,'
+        ' which permits reuse.</license-p>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_licence_from_ext_link_with_an_upper_case_scheme() -> None:
+    content = _jats_licence(
+        '<license-p>Published under <ext-link xlink:href="HTTPS://CreativeCommons.org/licenses/BY-NC/4.0/">these'
+        ' terms</ext-link>.</license-p>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == 'HTTPS://CreativeCommons.org/licenses/BY-NC/4.0/'
+
+
+def test_jats_licence_from_ext_links_that_all_name_one_target() -> None:
+    content = _jats_licence(
+        f'<license-p>Published under <ext-link xlink:href="{_READING_URL}">CC BY-NC</ext-link>; the'
+        f' <ext-link xlink:href="{_READING_URL}">deed</ext-link> states the terms.</license-p>',
+        license_type='open-access',
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_licence_from_the_deed_linked_beside_a_publisher_terms_page() -> None:
+    content = _jats_licence(
+        '<license-p>Published under <ext-link xlink:href="https://publisher.example/terms">our terms</ext-link>,'
+        f' which incorporate <ext-link xlink:href="{_READING_URL}">CC BY-NC</ext-link>.</license-p>',
+        license_type='open-access',
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_ext_link_to_a_permissions_desk_states_no_licence_url() -> None:
+    content = _jats_licence(
+        '<license-p>For reuse, ask the <ext-link xlink:href="https://permissions.example/request">permissions'
+        ' desk</ext-link>.</license-p>',
+        license_type='open-access',
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == 'open-access'
+
+
+def test_jats_ext_links_naming_two_deeds_state_no_licence_url() -> None:
+    content = _jats_licence(
+        f'<license-p>Text under <ext-link xlink:href="{_READING_URL}">CC BY-NC</ext-link>; data under'
+        ' <ext-link xlink:href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</ext-link>.</license-p>',
+        license_type='open-access',
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == 'open-access'
+
+
+@pytest.mark.parametrize(
+    'second_link',
+    [
+        pytest.param(_READING_URL, id='https-and-a-trailing-slash'),
+        pytest.param('https://creativecommons.org/licenses/by-nc/4.0/legalcode', id='legal-code'),
+        pytest.param('https://creativecommons.org/licenses/by-nc/4.0/deed.en', id='deed-in-a-language'),
+    ],
+)
+def test_jats_ext_links_spelling_one_deed_two_ways_state_it_as_first_printed(second_link: str) -> None:
+    content = _jats_licence(
+        '<license-p>Published under <ext-link xlink:href="http://creativecommons.org/licenses/by-nc/4.0">CC'
+        f' BY-NC</ext-link> (<ext-link xlink:href="{second_link}">deed</ext-link>).</license-p>',
+        license_type='open-access',
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == 'http://creativecommons.org/licenses/by-nc/4.0'
+
+
+def test_jats_licence_ref_is_read_under_a_variant_of_the_ali_namespace() -> None:
+    content = _jats_licence(
+        f'<ali:license_ref>{_READING_URL}</ali:license_ref><license-p>Read it freely.</license-p>'
+    ).replace(b'http://www.niso.org/schemas/ali/1.0/', b'https://www.niso.org/schemas/ali/1.0')
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_licence_ignores_ext_link_that_is_not_a_url() -> None:
+    content = _jats_licence(
+        '<license-p>Ask <ext-link xlink:href="mailto:rights@publisher.example">us</ext-link>.</license-p>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence is not None
+    assert meta.licence.startswith('Ask')
+
+
+@pytest.mark.parametrize('specific_use', ['textmining', 'TextMining', 'tdm', 'TDM'])
+def test_jats_licence_prefers_reading_licence_ref_over_text_mining_one(specific_use: str) -> None:
+    content = _jats_licence(
+        f'<ali:license_ref specific-use="{specific_use}">{_TEXT_MINING_URL}</ali:license_ref>'
+        f'<ali:license_ref>{_READING_URL}</ali:license_ref>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_licence_ref_is_read_as_stated_whatever_its_start_date() -> None:
+    content = _jats_licence(f'<ali:license_ref start_date="9999-12-31">{_READING_URL}</ali:license_ref>')
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+_FIGURE_WITH_LICENCE = (
+    b'<body><fig><permissions><license license-type="open-access">'
+    b'<license-p>Reproduced with permission of the invented society.</license-p>'
+    b'</license></permissions></fig></body>'
+)
+
+
+@pytest.mark.parametrize(
+    'article_permissions',
+    [
+        pytest.param('<license></license>', id='a-licence-that-states-nothing'),
+        pytest.param('<copyright-year>2026</copyright-year>', id='no-licence'),
+    ],
+)
+def test_jats_figure_licence_is_not_read_as_the_article_licence(article_permissions: str) -> None:
+    content = _jats_permissions(article_permissions).replace(b'</front>', b'</front>' + _FIGURE_WITH_LICENCE)
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata(basis='artifact')
+
+
+def test_jats_licence_placed_directly_in_article_meta_is_read() -> None:
+    content = (
+        b'<article xmlns:xlink="http://www.w3.org/1999/xlink"><front><article-meta>'
+        b'<license xlink:href="https://creativecommons.org/licenses/by-nc/4.0/"/>'
+        b'</article-meta></front></article>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_article_inside_a_wrapping_root_is_read_from_its_article_meta() -> None:
+    content = _JATS_WITH_LICENCE.replace(b"<?xml version='1.0'?>\n", b'')
+    wrapped = b'<pmc-articleset>' + content + b'</pmc-articleset>'
+    meta = source_metadata.extract_source_metadata(_blob(wrapped, artifacts.JATS_XML))
+    assert meta.licence == 'https://creativecommons.org/licenses/by/4.0/'
+
+
+def test_jats_root_without_article_meta_is_searched_whole() -> None:
+    content = (
+        b'<book xmlns:xlink="http://www.w3.org/1999/xlink"><book-meta><permissions>'
+        b'<license xlink:href="https://creativecommons.org/licenses/by-nc/4.0/"/>'
+        b'</permissions></book-meta></book>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_figure_licence_is_not_read_for_an_article_without_permissions() -> None:
+    content = _MINIMAL_JATS.replace(b'<body/>', _FIGURE_WITH_LICENCE)
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata(basis='artifact')
+
+
+def test_jats_article_licence_holding_only_a_text_mining_ref_is_not_replaced_by_a_figure_licence() -> None:
+    content = _jats_permissions(
+        f'<license><ali:license_ref specific-use="textmining">{_TEXT_MINING_URL}</ali:license_ref></license>'
+    ).replace(b'</front>', b'</front>' + _FIGURE_WITH_LICENCE)
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata(licence=_TEXT_MINING_URL, access=None, basis='artifact')
+
+
+def test_jats_licence_holding_only_a_text_mining_ref_is_passed_over_for_a_later_licence() -> None:
+    content = _jats_permissions(
+        f'<license><ali:license_ref specific-use="tdm">{_TEXT_MINING_URL}</ali:license_ref></license>'
+        f'<license license-type="open-access"><ali:license_ref>{_READING_URL}</ali:license_ref></license>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata(licence=_READING_URL, access='open-access', basis='artifact')
+
+
+def test_jats_blank_licence_link_is_read_as_absent() -> None:
+    content = _jats_licence('<license-p>Open access.</license-p>', license_type='open-access').replace(
+        b'<license ', b'<license xlink:href=" " '
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == 'open-access'
+
+
+def test_jats_text_mining_licence_ref_alone_is_the_licence_without_its_prose() -> None:
+    content = _jats_licence(
+        f'<ali:license_ref specific-use="textmining">{_TEXT_MINING_URL}</ali:license_ref>'
+        '<license-p>Available for text mining.</license-p>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata(licence=_TEXT_MINING_URL, access=None, basis='artifact')
+
+
+def test_jats_text_mining_licence_ref_wins_over_license_type() -> None:
+    content = _jats_licence(
+        f'<ali:license_ref specific-use="TDM">{_TEXT_MINING_URL}</ali:license_ref>', license_type='open-access'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata(licence=_TEXT_MINING_URL, access='open-access', basis='artifact')
+
+
+def test_jats_creative_commons_deed_link_wins_over_text_mining_licence_ref() -> None:
+    content = _jats_licence(
+        f'<ali:license_ref specific-use="textmining">{_TEXT_MINING_URL}</ali:license_ref>'
+        f'<license-p>See <ext-link xlink:href="{_READING_URL}">the terms</ext-link>.</license-p>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_text_mining_licence_ref_wins_over_a_link_that_is_not_a_deed() -> None:
+    content = _jats_licence(
+        f'<ali:license_ref specific-use="textmining">{_TEXT_MINING_URL}</ali:license_ref>'
+        '<license-p>See <ext-link xlink:href="https://publisher.example/terms">the terms</ext-link>.</license-p>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _TEXT_MINING_URL
+
+
+def test_jats_licence_linking_a_deed_beside_a_text_mining_ref_is_not_passed_over_for_a_later_licence() -> None:
+    content = _jats_permissions(
+        f'<license><ali:license_ref specific-use="tdm">{_TEXT_MINING_URL}</ali:license_ref>'
+        f'<license-p>Under <ext-link xlink:href="{_READING_URL}">CC BY-NC</ext-link>.</license-p></license>'
+        '<license><ali:license_ref>https://publisher.example/author-manuscript-terms</ali:license_ref></license>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_licence_link_wins_over_text_mining_licence_ref() -> None:
+    content = _jats_licence(f'<ali:license_ref specific-use="textmining">{_TEXT_MINING_URL}</ali:license_ref>').replace(
+        b'<license>', f'<license xlink:href="{_READING_URL}">'.encode()
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_licence_paragraph_alone_is_reported_as_text() -> None:
+    content = _jats_licence('<license-p>All rights reserved by the invented publisher.</license-p>')
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == 'All rights reserved by the invented publisher.'
+
+
+def test_jats_without_permissions_is_read_as_stating_no_licence() -> None:
     meta = source_metadata.extract_source_metadata(_blob(_MINIMAL_JATS, artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata(licence=None, access=None, basis='artifact')
+
+
+def test_jats_that_does_not_parse_yields_empty() -> None:
+    meta = source_metadata.extract_source_metadata(_blob(b'<article><front>', artifacts.JATS_XML))
+    assert meta == artifacts.SourceMetadata()
+
+
+def test_elsevier_without_licence_is_read_as_stating_no_licence() -> None:
+    content = b'<full-text-retrieval-response><coredata/></full-text-retrieval-response>'
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.ELSEVIER_XML))
+    assert meta == artifacts.SourceMetadata(licence=None, access=None, basis='artifact')
+
+
+def test_elsevier_that_does_not_parse_yields_empty() -> None:
+    meta = source_metadata.extract_source_metadata(_blob(b'<full-text-retrieval-response>', artifacts.ELSEVIER_XML))
     assert meta == artifacts.SourceMetadata()
 
 
@@ -119,17 +412,17 @@ def test_bits_falls_back_to_book_terms() -> None:
     assert meta == artifacts.SourceMetadata(licence=_BOOK_TERMS, access='open-access', basis='artifact')
 
 
-def test_bits_without_licence_yields_empty() -> None:
+def test_bits_without_licence_is_read_as_stating_no_licence() -> None:
     content = _bits(book_meta=_COPYRIGHT_ONLY)
     meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
-    assert meta == artifacts.SourceMetadata()
+    assert meta == artifacts.SourceMetadata(licence=None, access=None, basis='artifact')
 
 
 def test_bits_ignores_licence_outside_the_metadata_blocks() -> None:
     # A figure's own permissions are not the part's terms.
     content = _bits(body=f'<fig>{_licence(_FIGURE_TERMS)}<graphic xlink:href="f1.png"/></fig>')
     meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
-    assert meta == artifacts.SourceMetadata()
+    assert meta == artifacts.SourceMetadata(licence=None, access=None, basis='artifact')
 
 
 def test_source_metadata_round_trips_through_serde() -> None:

@@ -144,6 +144,25 @@ Enumerate the file-set across **all** `sources` (a union, not first-wins).
 `kind` optionally filters to `BODY` or `SUPPLEMENTARY`. `sources` defaults to
 [`default_file_sources()`](#default_file_sources).
 
+Raises `ListingError` when a source reports that it cannot complete its listing.
+Nothing is returned, not even the other sources' files, so a union missing that
+source's files is never mistaken for a complete one. A transport failure or a
+5xx may clear on a later retry; a refused request (a 403) or a response the
+source cannot read recurs until its cause is fixed. The error chains the
+underlying `httpx2` or XML error, when there is one, as `__cause__`. Unlike
+`fetch_body` and `fetch_file`, whose `None` lets a ladder move on, a listing has
+no next rung: the caller records what it returns as the file-set.
+
+Of the bundled sources only `PmcOaFetcher` raises it: on a transport failure or
+non-200 status on any page (after the session's retries), a page it cannot read
+in full, or a continuation token that repeats. `UnpaywallFileSource`,
+`SemanticScholarFileSource`, `CrossrefFileSource` and `SpringerFileSource` each
+make one lookup and report a failed lookup as no files, so their part of the
+union can be missing after a failure. An empty tuple means no source listed a
+file: a source is not asked when `article_ids` lacks the identifier it needs (no
+`pmcid` for `PmcOaFetcher`), and those four also list nothing when their lookup
+fails.
+
 ### `fetch_file`
 
 ```python
@@ -180,6 +199,11 @@ class FileSource(Protocol):
         http: Http,
     ) -> Blob | None
 ```
+
+A `list_files` reports a listing it could not complete by raising
+[`ListingError`](#errors), never by returning the files gathered before the
+failure. Of the bundled sources only `PmcOaFetcher` does; see
+[`list_files`](#list_files).
 
 ### Bundled file sources
 
@@ -372,11 +396,37 @@ def extract_source_metadata(blob: Blob) -> SourceMetadata
 
 Read the licence *from the body bytes* — JATS `<permissions>/<license>` or
 Elsevier `<openaccessUserLicense>` — with `basis='artifact'` (authoritative for
-exactly those bytes). A BITS `<book-part-wrapper>` (a Bookshelf book part) is
-read from the part's own `<book-part-meta>` first, then the book's
-`<book-meta>`, so the part's terms win over the book's. Returns an empty
-`SourceMetadata` (all `None`) for a media type that carries no licence (e.g.
-PDF) or when none is found. Synchronous — it parses bytes you already hold.
+exactly those bytes). A JATS article is read from the `<permissions>` of its
+`<article-meta>`, then from a `<license>` placed directly in the
+`<article-meta>`; a BITS `<book-part-wrapper>` (a Bookshelf book part) from the
+`<permissions>` of the part's own `<book-part-meta>` first, then of the book's
+`<book-meta>`, so the part's terms win over the book's. A `<permissions>`
+anywhere else in such a document (a figure's) states no terms for it. Any other
+document — a BITS `<book>`, or an article with no `<article-meta>` — is
+searched whole: its elements are tried in document order, and the first whose
+child `<license>` elements state terms is read.
+
+For JATS, `licence` is the URL the `<license>` states — its own `xlink:href`,
+else its first `<ali:license_ref>` not marked `specific-use="textmining"` (or
+`"tdm"`), else the Creative Commons licence its `<ext-link>`s name when they
+name one (the deed and its legal code are one licence; a deed beside a CC0
+data waiver is two), else its first text-mining `<ali:license_ref>` — and only
+when it states none, its `license-type` word, then its text. Any other
+`<ext-link>` (a permissions desk, a publisher's terms page) is prose, not a
+statement of the licence. When one element holds several `<license>` elements
+the first that states terms is read, except that one whose URL is a text-mining
+`<ali:license_ref>` is passed over for a sibling that states terms of any kind,
+a word or text included.
+
+An `<ali:license_ref>` is read as stated: its `start_date` is not consulted, so
+a licence dated to start after an embargo is reported before that date.
+
+A document that parses and states no licence returns `licence` and `access`
+`None` with `basis='artifact'`; the root element is not checked, so this holds
+for any well-formed XML under a JATS or Elsevier media type. An empty
+`SourceMetadata` (all `None`) means the bytes were not read: a media type that
+carries no licence (e.g. PDF), or a body that does not parse. Synchronous — it
+parses bytes you already hold.
 
 ### `resolve_access`
 
@@ -467,10 +517,20 @@ class FileKind(enum.Enum):
 ```python
 @dataclasses.dataclass(frozen=True)
 class SourceMetadata:
-    licence: str | None = None   # raw: a CC URL, JATS license-type, or licence text
+    licence: str | None = None   # raw: the stated URL, else license-type or text
     access: str | None = None    # raw: e.g. 'open-access', an Unpaywall oa_status
     basis: str | None = None     # 'artifact' (from bytes) or 'unpaywall' (asserted)
 ```
+
+## Errors
+
+```python
+class ListingError(Exception)
+```
+
+Raised by [`list_files`](#list_files) when a source could not enumerate the
+whole file-set, so nothing is known about which files exist. The underlying
+`httpx2` or XML error, when there is one, is chained as `__cause__`.
 
 ## Credentials
 

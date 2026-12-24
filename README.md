@@ -151,6 +151,11 @@ for file in files:
     blob = await fetch_file(file)
 ```
 
+A PMC OA listing that fails or is cut short raises `ListingError`. The other
+bundled sources report a failed lookup as no files, and a source lists nothing
+for an article without the identifier it needs, so an empty tuple means no file
+was listed (see [`list_files`](docs/api.md#list_files)).
+
 ### Access terms
 
 Read the licence from the fetched bytes, falling back to an access authority
