@@ -116,8 +116,8 @@ def _sibling_licences(parent: ET.Element) -> artifacts.SourceMetadata | None:
     """Return the terms the child ``<license>`` elements of ``parent`` state, else ``None``.
 
     The first that states terms, in document order -- except that one whose
-    only URL is a text-mining ``<ali:license_ref>`` is passed over when a
-    sibling states terms.
+    URL is a text-mining ``<ali:license_ref>`` is passed over when a sibling
+    states terms.
     """
     text_mining: artifacts.SourceMetadata | None = None
     for el in parent:
@@ -136,10 +136,11 @@ def _licence_terms(license_el: ET.Element) -> tuple[artifacts.SourceMetadata | N
     """Return the terms one ``<license>`` states, and whether its URL is a text-mining one.
 
     It states, in order: its own ``xlink:href``; its first ``<ali:license_ref>``
-    not marked ``specific-use="textmining"`` (or ``"tdm"``); its first one that
-    is; the Creative Commons licence its ``<ext-link>`` elements name; its
-    ``license-type`` word; its text.  An ``<ali:license_ref>`` is read as
-    stated: its ``start_date`` is not consulted.
+    not marked ``specific-use="textmining"`` (or ``"tdm"``); the Creative
+    Commons licence its ``<ext-link>`` elements name; its first text-mining
+    ``<ali:license_ref>``; its ``license-type`` word; its text.  An
+    ``<ali:license_ref>`` is read as stated: its ``start_date`` is not
+    consulted.
     """
     license_type = license_el.attrib.get('license-type')
     refs = [
@@ -147,10 +148,13 @@ def _licence_terms(license_el: ET.Element) -> tuple[artifacts.SourceMetadata | N
         for ref in license_el.iter()
         if _localname(ref.tag) == 'license_ref'
     ]
-    reading_url = _href(license_el) or next((url for text_mining, url in refs if url and not text_mining), None)
+    reading_url = (
+        _href(license_el)
+        or next((url for text_mining, url in refs if url and not text_mining), None)
+        or _creative_commons_deed(license_el)
+    )
     text_mining_url = None if reading_url else next((url for text_mining, url in refs if url and text_mining), None)
-    stated_url = reading_url or text_mining_url or _creative_commons_deed(license_el)
-    licence = stated_url or license_type or ' '.join(license_el.itertext()).strip() or None
+    licence = reading_url or text_mining_url or license_type or ' '.join(license_el.itertext()).strip() or None
     access = 'open-access' if license_type and 'open' in license_type.lower() else None
     if not (licence or access):
         return None, False

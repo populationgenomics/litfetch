@@ -294,13 +294,32 @@ def test_jats_text_mining_licence_ref_wins_over_license_type() -> None:
     assert meta == artifacts.SourceMetadata(licence=_TEXT_MINING_URL, access='open-access', basis='artifact')
 
 
-def test_jats_text_mining_licence_ref_wins_over_ext_link() -> None:
+def test_jats_creative_commons_deed_link_wins_over_text_mining_licence_ref() -> None:
     content = _jats_licence(
         f'<ali:license_ref specific-use="textmining">{_TEXT_MINING_URL}</ali:license_ref>'
         f'<license-p>See <ext-link xlink:href="{_READING_URL}">the terms</ext-link>.</license-p>'
     )
     meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
+
+
+def test_jats_text_mining_licence_ref_wins_over_a_link_that_is_not_a_deed() -> None:
+    content = _jats_licence(
+        f'<ali:license_ref specific-use="textmining">{_TEXT_MINING_URL}</ali:license_ref>'
+        '<license-p>See <ext-link xlink:href="https://publisher.example/terms">the terms</ext-link>.</license-p>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
     assert meta.licence == _TEXT_MINING_URL
+
+
+def test_jats_licence_linking_a_deed_beside_a_text_mining_ref_is_not_passed_over_for_a_later_licence() -> None:
+    content = _jats_permissions(
+        f'<license><ali:license_ref specific-use="tdm">{_TEXT_MINING_URL}</ali:license_ref>'
+        f'<license-p>Under <ext-link xlink:href="{_READING_URL}">CC BY-NC</ext-link>.</license-p></license>'
+        '<license><ali:license_ref>https://publisher.example/author-manuscript-terms</ali:license_ref></license>'
+    )
+    meta = source_metadata.extract_source_metadata(_blob(content, artifacts.JATS_XML))
+    assert meta.licence == _READING_URL
 
 
 def test_jats_licence_link_wins_over_text_mining_licence_ref() -> None:
